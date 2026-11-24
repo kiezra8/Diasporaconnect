@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams, useLocation, Link } from 'react-router-dom';
 import { api } from '../services/api';
 import { supabase } from '../services/supabase';
+import PasswordInput from '../components/PasswordInput';
 import { compressImage } from '../components/kyc/MemberKycPanel';
 import { ArrowLeft, Camera, CheckCircle2, Mail, Clock } from 'lucide-react';
 
@@ -136,7 +137,9 @@ export default function SignUp() {
   const field = (label, k, props = {}) => (
     <div className={props.wide ? 'sm:col-span-2' : ''}>
       <label className={labelCls}>{label}</label>
-      <input value={f[k]} onChange={set(k)} className={inputCls} {...props} wide={undefined} />
+      {props.type === 'password'
+        ? <PasswordInput value={f[k]} onChange={set(k)} className={inputCls} {...props} />
+        : <input value={f[k]} onChange={set(k)} className={inputCls} {...props} wide={undefined} />}
     </div>
   );
   const select = (label, k, options) => (

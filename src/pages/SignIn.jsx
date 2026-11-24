@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, AuthFlowError } from '../services/api';
 import { supabase } from '../services/supabase';
+import PasswordInput from '../components/PasswordInput';
 import { Sun, Moon, CheckCircle2, Clock, ShieldCheck } from 'lucide-react';
 
 export default function SignIn() {
@@ -120,7 +121,9 @@ export default function SignIn() {
   const field = (label, value, setter, props = {}) => (
     <div className={props.wide ? 'col-span-2' : ''}>
       <label className="block text-xs font-bold mb-1" style={labelStyle}>{label}</label>
-      <input value={value} onChange={(e) => setter(e.target.value)} className={inputCls} style={inputStyle} {...props} wide={undefined} />
+      {props.type === 'password'
+        ? <PasswordInput value={value} onChange={(e) => setter(e.target.value)} className={inputCls} style={inputStyle} {...props} />
+        : <input value={value} onChange={(e) => setter(e.target.value)} className={inputCls} style={inputStyle} {...props} wide={undefined} />}
     </div>
   );
 

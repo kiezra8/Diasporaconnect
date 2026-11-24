@@ -3801,3 +3801,7 @@ footer span {
 }
 .dc-step-in { animation: dcStepIn 0.28s ease-out; }
 @media (prefers-reduced-motion: reduce) { .dc-step-in { animation: none; } }
+
+/* Password boxes: room for the eye button, and no second eye from Edge */
+input.dc-password { padding-right: 2.75rem; }
+input.dc-password::-ms-reveal, input.dc-password::-ms-clear { display: none; }

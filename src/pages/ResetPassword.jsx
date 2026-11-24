@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { api } from '../services/api';
 import { supabase } from '../services/supabase';
+import PasswordInput from '../components/PasswordInput';
 import { ArrowLeft, KeyRound, Mail, ShieldCheck, CheckCircle2 } from 'lucide-react';
 
 // Forgot password: email → code → (staff: authenticator code) → new password → done
@@ -98,8 +99,8 @@ export default function ResetPassword() {
             )}
             {step === 'new' && (
               <>
-                <input type="password" required autoFocus autoComplete="new-password" placeholder="New password" value={password} onChange={(e) => setPassword(e.target.value)} className={inputCls} />
-                <input type="password" required autoComplete="new-password" placeholder="Confirm new password" value={confirm} onChange={(e) => setConfirm(e.target.value)} className={inputCls} />
+                <PasswordInput required autoFocus autoComplete="new-password" placeholder="New password" value={password} onChange={(e) => setPassword(e.target.value)} className={inputCls} />
+                <PasswordInput required autoComplete="new-password" placeholder="Confirm new password" value={confirm} onChange={(e) => setConfirm(e.target.value)} className={inputCls} />
               </>
             )}
             {note && <p className="text-sm font-semibold text-emerald-600">{note}</p>}
