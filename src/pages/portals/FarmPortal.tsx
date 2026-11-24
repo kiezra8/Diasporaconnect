@@ -5,6 +5,7 @@ import AccessDenied from '../../components/AccessDenied';
 import { applyTheme, getTheme } from '../../services/theme';
 import ChatPanel, { chatAccess } from '../../components/chat/ChatPanel';
 import ExchangeRates from '../../components/ExchangeRates';
+import ReasonHistory from '../../components/ReasonHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import ReportBarChart from '../../components/charts/ReportBarChart';
 import MyTasksCard from '../../components/settings/MyTasksCard';
@@ -1828,6 +1829,8 @@ export default function FarmPortal() {
                 </button>
               </div>
             </div>
+
+            <ReasonHistory key={selectedCow.id} ids={[selectedCow.id, selectedCow.tagNumber]} />
 
             {/* Modal Subtabs */}
             <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">

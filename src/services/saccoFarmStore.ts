@@ -726,10 +726,12 @@ export const SaccoFarmStore = {
   // Members
   getMembers: (): SaccoMember[] => {
     const list = getStored<SaccoMember[]>(STORAGE_KEYS.MEMBERS, DEFAULT_MEMBERS);
-    return list.map(m => ({
-      ...m,
-      avatar: m.avatar || getMemberPhoto(m.name)
-    }));
+    return list.map(m => {
+      const member: any = { ...m, name: m.name || '', email: m.email || '', phone: m.phone || '', category: m.category || '', memberId: m.memberId || m.id, avatar: m.avatar || getMemberPhoto(m.name || '') };
+      // a record missing a figure shows 0 instead of breaking the page
+      [...MONTH_KEYS, 'total', 'adminFee', 'savings', 'shares', 'sharesValue', 'withdrawable'].forEach(k => { member[k] = Number(member[k]) || 0; });
+      return member as SaccoMember;
+    });
   },
   saveMembers: (members: SaccoMember[]) => setStored(STORAGE_KEYS.MEMBERS, members),
 

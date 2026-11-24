@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { api } from '../services/api';
 import { supabase } from '../services/supabase';
+import { LANDING } from '../services/landing';
 import PasswordInput from '../components/PasswordInput';
 import { ArrowLeft, KeyRound, Mail, ShieldCheck, CheckCircle2 } from 'lucide-react';
 
@@ -25,7 +26,7 @@ export default function ResetPassword() {
 
   // opened from the link in the email: the person is already confirmed
   useEffect(() => {
-    const fromLink = /type=recovery/.test(window.location.hash) || new URLSearchParams(window.location.search).has('code');
+    const fromLink = LANDING.kind === 'recovery' || /type=recovery/.test(window.location.hash) || new URLSearchParams(window.location.search).has('code');
     const goOn = async () => setStep((await api.needsMfaStepUp()) ? 'mfa' : 'new');
     const { data: sub } = supabase.auth.onAuthStateChange((event) => { if (event === 'PASSWORD_RECOVERY') goOn(); });
     if (fromLink) supabase.auth.getSession().then(({ data }) => { if (data.session) goOn(); });

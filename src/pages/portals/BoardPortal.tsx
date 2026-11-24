@@ -5,6 +5,7 @@ import AccessDenied from '../../components/AccessDenied';
 import { applyTheme, getTheme } from '../../services/theme';
 import ChatPanel, { chatAccess } from '../../components/chat/ChatPanel';
 import ExchangeRates from '../../components/ExchangeRates';
+import ReasonHistory from '../../components/ReasonHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import AccountingWorkspace from '../../components/accounting/AccountingWorkspace';
 import MyTasksCard from '../../components/settings/MyTasksCard';
@@ -770,6 +771,7 @@ export default function BoardPortal() {
                 </div>
               </div>
             )}
+            <ReasonHistory key={selectedCow.id} ids={[selectedCow.id, selectedCow.tagNumber]} />
             <div className="pt-2 flex justify-end">
               <button onClick={() => setSelectedCow(null)} className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-xs">
                 CLOSE

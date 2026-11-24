@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import ReasonHistory from '../ReasonHistory';
 import { database } from '../../services/database';
 import { requireReason, holdReason, SaccoFarmStore, MemberPaymentRequest } from '../../services/saccoFarmStore';
 
@@ -30,6 +31,7 @@ export default function PaymentRequestQueue({ role, actorName, onNotify, guard }
   const [requests, setRequests] = useState<MemberPaymentRequest[]>(() => SaccoFarmStore.getPaymentRequests());
   const [showHistory, setShowHistory] = useState(false);
   const [busy, setBusy] = useState('');
+  const [view, setView] = useState('');
 
   useEffect(() => {
     const reload = () => setRequests(SaccoFarmStore.getPaymentRequests());
@@ -89,6 +91,9 @@ export default function PaymentRequestQueue({ role, actorName, onNotify, guard }
         <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${badge(r.status)}`}>{statusText(r.status)}</span>
         {r.verifiedBy && <span className="block text-[10px] text-slate-500 mt-0.5">Verified: {r.verifiedBy}</span>}
         {r.approvedBy && <span className="block text-[10px] text-slate-500">Approved: {r.approvedBy}</span>}
+        {r.notes && <span className="block text-[10px] text-slate-500">{r.notes}</span>}
+        <button type="button" onClick={() => setView(v => v === r.id ? '' : r.id)} className="block text-[11px] font-bold text-emerald-700 dark:text-emerald-400 mt-1">{view === r.id ? 'Hide' : 'View'}</button>
+        {view === r.id && <div className="mt-1 w-64 max-w-full"><ReasonHistory ids={[r.id]} /></div>}
         {r.rejectionReason && <span className="block text-[10px] text-rose-500">{r.rejectionReason}</span>}
       </td>
       <td className="p-3 text-right">

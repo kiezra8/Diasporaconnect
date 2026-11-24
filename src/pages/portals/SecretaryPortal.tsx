@@ -7,6 +7,7 @@ import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
 import ExchangeRates from '../../components/ExchangeRates';
 import OtherSelect from '../../components/OtherSelect';
 import GiveLogin from '../../components/members/MemberLogin';
+import ReasonHistory from '../../components/ReasonHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import { SaccoFarmStore, SaccoMember, MEMBER_TYPES, requireReason, holdReason } from '../../services/saccoFarmStore';
 import MyTasksCard from '../../components/settings/MyTasksCard';
@@ -904,6 +905,7 @@ Password: ${createdLogin.password}`).then(() => notify('Copied.')).catch(() => {
               </div>
             </div>
 
+            <ReasonHistory key={selectedMember.memberId} memberId={selectedMember.memberId} ids={[selectedMember.id]} />
             <div className="pt-2 flex justify-end">
               <button
                 onClick={() => setShowMemberModal(false)}

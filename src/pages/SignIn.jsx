@@ -3,12 +3,11 @@ import { useNavigate } from 'react-router-dom';
 import { api, AuthFlowError, forgetMfaSetup } from '../services/api';
 import { supabase } from '../services/supabase';
 import PasswordInput from '../components/PasswordInput';
+import { LANDING } from '../services/landing';
 import GoogleButton from '../components/GoogleButton';
 import AuthenticatorSetup from '../components/AuthenticatorSetup';
 import { Sun, Moon, CheckCircle2, Clock, ShieldCheck } from 'lucide-react';
 
-// read before Supabase clears it: opened from the link in the confirmation email, or back from Google
-const OPENED = typeof window === 'undefined' ? '' : `${window.location.pathname}${window.location.hash}`;
 let linkHandled = false;
 
 export default function SignIn() {
@@ -34,18 +33,17 @@ export default function SignIn() {
   const [activeRegApp, setActiveRegApp] = useState(null);
 
   useEffect(() => {
-    if (linkHandled || !OPENED.startsWith('/signin#')) return;
+    if (linkHandled || !LANDING.kind) return;
     linkHandled = true;
-    if (/error=/.test(OPENED)) {
-      setErrorMessage(/otp|link/i.test(OPENED) ? 'That link has expired or was already used. Sign in, or ask for a new code.'
-        : /access_denied/.test(OPENED) ? 'Google sign-in was cancelled.' : 'Sign-in did not finish. Try again.');
-    }
-    else if (/type=signup/.test(OPENED)) {
+    if (LANDING.kind === 'error') {
+      setErrorMessage(/otp|link/i.test(LANDING.error) ? 'That link has expired or was already used. Sign in, or ask for a new code.'
+        : /access_denied/.test(LANDING.error) ? 'Google sign-in was cancelled.' : 'Sign-in did not finish. Try again.');
+    } else if (LANDING.kind === 'google') {
+      setBusy(true);
+      api.finishGoogleSignIn().then(res => navigate(res.redirectTo, { replace: true })).catch(handleAuthError).finally(() => setBusy(false));
+    } else if (LANDING.kind === 'email') {
       setSuccessMessage('Email confirmed. Sign in with your password.');
       supabase.auth.getSession().then(() => supabase.auth.signOut());
-    } else if (/access_token=/.test(OPENED) && !/type=/.test(OPENED)) {
-      setBusy(true);
-      api.finishGoogleSignIn().then(res => navigate(res.redirectTo)).catch(handleAuthError).finally(() => setBusy(false));
     }
   }, []);
 

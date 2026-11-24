@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Pencil, Trash2 } from 'lucide-react';
 import { database } from '../../services/database';
+import ReasonHistory from '../ReasonHistory';
 import OtherSelect from '../OtherSelect';
 import { MEMBER_TYPES } from '../../services/saccoFarmStore';
 
@@ -147,13 +148,16 @@ export default function AdminDataPanel({ onNotify }: { onNotify?: (m: string) =>
               {table === 'transactions' && <p className="text-xs text-amber-600 mt-1">Member balances do not change here.</p>}
               {table === 'members' && open.mode === 'delete' && <p className="text-xs text-amber-600 mt-1">Their login stops working. Their payments stay in the ledger.</p>}
             </div>
-            <div className="px-5 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="px-5 overflow-y-auto min-h-0">
+            <ReasonHistory ids={[idOf(table, open.row), open.row.id, open.row.tagNumber, open.row.loanNumber, open.row.email]} memberId={table === 'members' ? idOf(table, open.row) : undefined} />
+            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
               {open.mode === 'edit' && editable(open.row).map(k => (
                 <div key={k} className={typeof open.row[k] === 'object' && open.row[k] !== null ? 'sm:col-span-2' : ''}>
                   <label className="block text-[11px] font-bold text-slate-500 mb-1">{table === 'members' && k === 'category' ? 'Member type' : label(k)}</label>
                   {field(k, open.row[k])}
                 </div>
               ))}
+            </div>
             </div>
             <div className="p-5 space-y-3">
               <input value={reason} onChange={e => setReason(e.target.value)} maxLength={300} placeholder="Reason *" aria-label="Reason" className={input} />

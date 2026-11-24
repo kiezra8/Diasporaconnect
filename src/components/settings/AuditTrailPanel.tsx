@@ -69,8 +69,8 @@ export default function AuditTrailPanel() {
                   <td className="py-1.5 px-3 text-slate-600 dark:text-slate-300">{e.entity}{e.entityId && <span className="block font-mono text-[10px]">{e.entityId}</span>}</td>
                   <td className="py-1.5 px-3 text-slate-800 dark:text-slate-200">{e.summary}{e.reason && <span className="block text-[11px] text-slate-500 dark:text-slate-400">Reason: {e.reason}</span>}</td>
                 </tr>
-                {open === e.id && e.details && (
-                  <tr><td colSpan={5} className="px-3 pb-2"><pre className="text-[10px] whitespace-pre-wrap break-all bg-slate-50 dark:bg-slate-950 p-2 rounded-lg text-slate-600 dark:text-slate-400">{e.action}: {e.details}</pre></td></tr>
+                {open === e.id && (
+                  <tr><td colSpan={5} className="px-3 pb-2"><pre className="text-[10px] whitespace-pre-wrap break-all bg-slate-50 dark:bg-slate-950 p-2 rounded-lg text-slate-600 dark:text-slate-400">Reason: {e.reason || 'none recorded'}{e.details ? `\n${e.action}: ${e.details}` : ''}</pre></td></tr>
                 )}
               </React.Fragment>
             ))}

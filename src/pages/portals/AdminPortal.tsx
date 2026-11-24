@@ -7,6 +7,7 @@ import ExchangeRates from '../../components/ExchangeRates';
 import OtherSelect from '../../components/OtherSelect';
 import GiveLogin, { PasswordField, LoginReady } from '../../components/members/MemberLogin';
 import { database } from '../../services/database';
+import ReasonHistory from '../../components/ReasonHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import { applyTheme, getTheme } from '../../services/theme';
 import {
@@ -3965,6 +3966,7 @@ export default function AdminPortal() {
                 </div>
               )}
 
+              <ReasonHistory key={selectedLoanHistory.id} ids={[selectedLoanHistory.id, selectedLoanHistory.loanNumber]} />
               <div className="flex justify-end">
                 <button onClick={() => setSelectedLoanHistory(null)} className="px-5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white font-bold text-xs">CLOSE</button>
               </div>
@@ -4100,6 +4102,8 @@ export default function AdminPortal() {
                   </table>
                 </div>
               </div>
+
+              <ReasonHistory key={selectedMember.memberId} memberId={selectedMember.memberId} ids={[selectedMember.id]} />
 
               {/* Action Buttons */}
               <div className="flex flex-wrap gap-2">
@@ -4288,6 +4292,8 @@ export default function AdminPortal() {
                 </button>
               </div>
             </div>
+
+            <ReasonHistory key={selectedCow.id} ids={[selectedCow.id, selectedCow.tagNumber]} />
 
             {/* Modal Subtabs */}
             <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">

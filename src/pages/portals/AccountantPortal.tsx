@@ -5,6 +5,7 @@ import AccessDenied from '../../components/AccessDenied';
 import { applyTheme, getTheme } from '../../services/theme';
 import ChatPanel, { chatAccess } from '../../components/chat/ChatPanel';
 import ExchangeRates from '../../components/ExchangeRates';
+import ReasonHistory from '../../components/ReasonHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import { requireReason, SaccoFarmStore,
   SaccoMember,
@@ -1057,6 +1058,7 @@ export default function AccountantPortal() {
               </div>
             </div>
 
+            <ReasonHistory key={selectedLoanHistory.id} ids={[selectedLoanHistory.id, selectedLoanHistory.loanNumber]} />
             <div className="pt-2 flex justify-end">
               <button
                 onClick={() => setSelectedLoanHistory(null)}
@@ -1109,6 +1111,7 @@ export default function AccountantPortal() {
               </div>
             </div>
 
+            <ReasonHistory key={selectedMember.memberId} memberId={selectedMember.memberId} ids={[selectedMember.id]} />
             <div className="pt-2 flex justify-end">
               <button
                 onClick={() => setShowMemberModal(false)}
