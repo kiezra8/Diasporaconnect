@@ -37,6 +37,7 @@ import LoginApprovals, { waitingForLogin } from '../../components/members/LoginA
 import AdminDataPanel from '../../components/settings/AdminDataPanel';
 import SaccoAIAdvisor from '../../components/ai/SaccoAIAdvisor';
 import PeriodCloseDividends from '../../components/accounting/PeriodCloseDividends';
+import PeopleRolesPanel from '../../components/settings/PeopleRolesPanel';
 import TaskAssignmentsPanel from '../../components/settings/TaskAssignmentsPanel';
 import AuditTrailPanel from '../../components/settings/AuditTrailPanel';
 import SmsCenterPanel from '../../components/settings/SmsCenterPanel';
@@ -444,17 +445,6 @@ export default function AdminPortal() {
   const calDateLitres = calDateLogs.reduce((s, l) => s + (l.netSold || 0), 0);
 
   // ── System Users (for Settings role management) ────────────────────────────
-  const [systemUsers] = useState(() => SaccoFarmStore.getStaff());
-  const [userRoles, setUserRoles] = useState<Record<string, string>>(() => {
-    const roles: Record<string, string> = {};
-    systemUsers.forEach(u => { roles[u.id] = u.role; });
-    return roles;
-  });
-  const [userActive, setUserActive] = useState<Record<string, boolean>>(() => {
-    const active: Record<string, boolean> = {};
-    systemUsers.forEach(u => { active[u.id] = u.active; });
-    return active;
-  });
 
   const notify = (msg: string) => {
     setNotification(msg);
@@ -3298,49 +3288,7 @@ export default function AdminPortal() {
             <div className="space-y-6">
               <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">Settings</h3>
 
-              {/* Section 1: User Authorization & Role Assignment */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
-                <h4 className="text-sm font-extrabold text-slate-900 dark:text-white mb-4">User Authorization & Role Assignment</h4>
-                <div className="space-y-3">
-                  {systemUsers.map(u => (
-                    <div key={u.id} className="flex flex-wrap items-center justify-between gap-3 p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl">
-                      <div>
-                        <p className="text-xs font-bold text-slate-900 dark:text-white">{u.name}</p>
-                        <p className="text-[11px] text-slate-400">{u.email}</p>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <select
-                          value={userRoles[u.id] || u.role}
-                          onChange={e => setUserRoles(prev => ({ ...prev, [u.id]: e.target.value }))}
-                          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
-                        >
-                          {['ADMIN', 'BOARD_MEMBER', 'SECRETARY', 'ACCOUNTANT', 'FARM_MANAGER', 'MEMBER'].map(r => (
-                            <option key={r} value={r}>{r.replace('_', ' ')}</option>
-                          ))}
-                        </select>
-                        <button
-                          onClick={() => notify(`Role saved: ${u.name} -> ${userRoles[u.id] || u.role}`)}
-                          className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px]"
-                        >SAVE ROLE</button>
-                        {userActive[u.id] !== false ? (
-                          <button
-                            onClick={() => { setUserActive(prev => ({ ...prev, [u.id]: false })); notify(`${u.name} deactivated.`); }}
-                            className="px-2.5 py-1.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-500 hover:bg-rose-500/20 font-bold text-[10px]"
-                          >DEACTIVATE</button>
-                        ) : (
-                          <button
-                            onClick={() => { setUserActive(prev => ({ ...prev, [u.id]: true })); notify(`${u.name} activated.`); }}
-                            className="px-2.5 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 hover:bg-emerald-500/20 font-bold text-[10px]"
-                          >ACTIVATE</button>
-                        )}
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${userActive[u.id] !== false ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400' : 'bg-rose-500/15 text-rose-500'}`}>
-                          {userActive[u.id] !== false ? 'ACTIVE' : 'INACTIVE'}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
+              <PeopleRolesPanel onNotify={notify} />
 
               {/* Section 2: Share Par Value */}
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
@@ -4009,7 +3957,7 @@ export default function AdminPortal() {
                 </div>
               </div>
 
-              <MemberHistory key={`history-${selectedMember.memberId}`} memberId={selectedMember.memberId} />
+              <MemberHistory key={`history-${selectedMember.memberId}`} memberId={selectedMember.memberId} onNotify={notify} />
 
               <MoneyEdit key={`money-${selectedMember.memberId}`} member={selectedMember} onNotify={notify} />
               <ReasonHistory key={selectedMember.memberId} memberId={selectedMember.memberId} ids={[selectedMember.id]} />

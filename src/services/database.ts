@@ -646,7 +646,7 @@ export const database = {
       await flushAll();
       const { data, error } = await supabase.rpc('admin_change', { p_table: table, p_id: id, p_action: action, p_patch: patch, p_reason: reason });
       if (error) return { success: false, msg: error.code === 'PGRST202' ? 'Run the latest supabase/schema.sql in Supabase first.' : error.message };
-      for (const k of new Set([BY_TABLE.get(table)!.key, ...(table === 'members' ? [STORAGE_KEYS.TRANSACTIONS] : []), STORAGE_KEYS.AUDIT])) await pullTable(BY_KEY.get(k)!, true).catch(() => {});
+      for (const k of new Set([BY_TABLE.get(table)!.key, ...(table === 'members' ? [STORAGE_KEYS.TRANSACTIONS] : table === 'transactions' ? [STORAGE_KEYS.MEMBERS] : []), STORAGE_KEYS.AUDIT])) await pullTable(BY_KEY.get(k)!, true).catch(() => {});
       announce();
       return { success: true, msg: String(data || 'Saved.') };
     } catch { return { success: false, msg: 'No internet. Nothing was changed.' }; }

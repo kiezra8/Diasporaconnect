@@ -10,7 +10,7 @@ const SECTIONS: { table: string; label: string }[] = [
   { table: 'members', label: 'Members' },
   { table: 'member_applications', label: 'Applications' },
   { table: 'payment_requests', label: 'Deposits & withdrawals' },
-  { table: 'transactions', label: 'Ledger' },
+  { table: 'transactions', label: 'Transaction history' },
   { table: 'loans', label: 'Loans' },
   { table: 'share_conversions', label: 'Share conversions' },
   { table: 'investors', label: 'Investors' },
@@ -145,7 +145,7 @@ export default function AdminDataPanel({ onNotify }: { onNotify?: (m: string) =>
             <div className="p-5 pb-3">
               <p className="font-extrabold text-slate-900 dark:text-white">{open.mode === 'edit' ? 'Edit' : 'Delete'}: {String(title(table, open.row))}</p>
               {table === 'payment_requests' && open.row.status === 'APPROVED' && <p className="text-xs text-amber-600 mt-1">This money is already posted. The member’s balance and the ledger do not change here.</p>}
-              {table === 'transactions' && <p className="text-xs text-amber-600 mt-1">Member balances do not change here.</p>}
+              {table === 'transactions' && <p className="text-xs text-amber-600 mt-1">{/loan/i.test(open.row.category || '') ? 'The loan balance does not change here.' : 'A member’s savings and shares follow this change.'}</p>}
               {table === 'members' && open.mode === 'delete' && <p className="text-xs text-amber-600 mt-1">Their login stops working. Their payments stay in the ledger.</p>}
             </div>
             <div className="px-5 overflow-y-auto min-h-0">

@@ -1196,6 +1196,66 @@ end $$;
 drop trigger if exists zz_apply_member_entry on public.transactions;
 create trigger zz_apply_member_entry after insert on public.transactions for each row execute function public.apply_member_entry();
 
+create or replace function public.member_of_entry(d jsonb) returns text
+language sql immutable set search_path = public as $$
+  select coalesce(nullif(d->>'memberId', ''), substring((coalesce(d->>'description', '') || ' ' || coalesce(d->>'reference', '') || ' ' || coalesce(d->>'category', '')) from 'DC-[0-9]+'))
+$$;
+-- What one ledger entry does to a member: savings (and the month), shares, admin fee
+create or replace function public.member_effect(d jsonb) returns jsonb
+language plpgsql immutable set search_path = public as $$
+declare kind text := public.member_entry_kind(d); amt numeric := coalesce(public.jnum(d->>'amount'), 0); c text := coalesce(d->>'category', ''); mon text; n numeric; up boolean;
+begin
+  mon := lower(coalesce(nullif(d->>'month', ''), substring(d->>'description' from 'Monthly savings for ([A-Za-z]{3})'), ''));
+  if mon not in ('jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec') then
+    mon := (array['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'])[coalesce(substring(d->>'date' from '^[0-9]{4}-(0[1-9]|1[0-2])')::int, 1)];
+  end if;
+  n := coalesce(public.jnum(d->>'shareCount'), public.jnum(substring(d->>'description' from '(?:Purchased|to) ([0-9]+) share')), 0);
+  if kind in ('savings', 'dividend') then return jsonb_build_object('pay', amt, 'mon', mon); end if;
+  if kind = 'withdrawal' then return jsonb_build_object('pay', -amt, 'mon', mon); end if;
+  if kind = 'shares' then return jsonb_build_object('sh', n); end if;
+  if d->>'type' = 'Journal' and c like 'Share Conversion: %' then return jsonb_build_object('pay', -amt, 'mon', mon, 'sh', n); end if;
+  if d->>'type' = 'Journal' and (d->>'debitAccount' like '3090%' or d->>'creditAccount' like '3090%') then
+    up := coalesce(d->>'debitAccount' like '3090%', false);
+    if c like 'Admin fee updated: %' then return jsonb_build_object('fee', case when up then -amt else amt end); end if;
+    if c like 'Shares %' then return jsonb_build_object('sh', coalesce(public.jnum(d->>'shareCount'), 0)); end if;
+    return jsonb_build_object('pay', case when up then amt else -amt end, 'mon', 'broughtForward');
+  end if;
+  return '{}'::jsonb;
+end $$;
+
+create or replace function public.change_member_effect(p_member text, p_add jsonb, p_remove jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare m record; d jsonb; e record; cur numeric; t numeric; sh numeric; fee numeric;
+begin
+  p_add := coalesce(p_add, '{}'::jsonb); p_remove := coalesce(p_remove, '{}'::jsonb);
+  if p_add = p_remove then return; end if;
+  select * into m from public.members where member_id = p_member for update;
+  if not found then
+    if p_add <> '{}'::jsonb then raise exception 'Member not found.'; end if;
+    return; -- the member was deleted earlier
+  end if;
+  d := m.data;
+  -- what is added first, so that a correction is not refused half way
+  for e in select mon, sum(pay) pay from (values (p_add->>'mon', coalesce((p_add->>'pay')::numeric, 0)), (p_remove->>'mon', -coalesce((p_remove->>'pay')::numeric, 0))) v(mon, pay)
+            where pay <> 0 group by mon order by sum(pay) desc loop
+    cur := coalesce(public.jnum(d->>e.mon), 0);
+    if e.pay >= 0 then d := jsonb_set(d, array[e.mon], to_jsonb(cur + e.pay));
+    else
+      t := least(cur, -e.pay);
+      d := jsonb_set(d, array[e.mon], to_jsonb(cur - t));
+      if -e.pay - t > 0 then d := public.member_take(d, -e.pay - t); end if;
+    end if;
+  end loop;
+  sh := coalesce(public.jnum(d->>'shares'), 0) + coalesce((p_add->>'sh')::numeric, 0) - coalesce((p_remove->>'sh')::numeric, 0);
+  if sh < 0 or sh <> floor(sh) then raise exception 'The number of shares is not valid.'; end if;
+  fee := coalesce(nullif(public.jnum(d->>'adminFee'), 0), 50000) + coalesce((p_add->>'fee')::numeric, 0) - coalesce((p_remove->>'fee')::numeric, 0);
+  if fee < 0 then raise exception 'The admin fee is not valid.'; end if;
+  perform set_config('app.money_posted', 'on', true);
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.members set data = public.member_totals(d || jsonb_build_object('shares', sh, 'adminFee', fee)) where id = m.id;
+  perform set_config('app.money_posted', 'off', true);
+end $$;
+
 -- ── Approving money: checked, credited and posted to the ledger together, or not at all ──
 create or replace function public.member_totals(d jsonb) returns jsonb
 language plpgsql stable set search_path = public as $$
@@ -1383,6 +1443,9 @@ begin
   if p_action = 'delete' then
     perform set_config('app.bypass_guard', 'on', true);
     execute format('delete from public.%I where id = $1', p_table) using p_id;
+    if p_table = 'transactions' then
+      perform public.change_member_effect(public.member_of_entry(was), null, public.member_effect(was));
+    end if;
     before_ := public.audit_brief(was);
   elsif p_action = 'edit' then
     if p_table = 'chat_messages' then raise exception 'A chat message can be deleted, not rewritten.'; end if;
@@ -1396,6 +1459,7 @@ begin
     if p_table = 'member_applications' then patch := patch - 'status' - 'secretaryApproved' - 'adminApproved' - 'userId'; end if;
     if patch = '{}'::jsonb then raise exception 'Nothing to change.'; end if;
     now_ := was || patch;
+    if p_table = 'transactions' and coalesce(public.jnum(now_->>'amount'), case when patch ? 'amount' then -1 else 0 end) < 0 then raise exception 'Enter a valid amount.'; end if;
     if p_table = 'members' then
       if lower(trim(coalesce(now_->>'email', ''))) <> '' and exists (select 1 from public.members m where m.email = lower(trim(now_->>'email')) and m.id <> p_id) then
         raise exception 'Another member already has this email.';
@@ -1412,6 +1476,15 @@ begin
     end if;
     perform set_config('app.bypass_guard', 'on', true);
     execute format('update public.%I set data = $2 where id = $1', p_table) using p_id, now_;
+    if p_table = 'transactions' then
+      -- the member's balance follows the corrected entry (also when it moves to another member)
+      if public.member_of_entry(was) is not distinct from public.member_of_entry(now_) then
+        perform public.change_member_effect(public.member_of_entry(was), public.member_effect(now_), public.member_effect(was));
+      else
+        perform public.change_member_effect(public.member_of_entry(was), null, public.member_effect(was));
+        perform public.change_member_effect(public.member_of_entry(now_), public.member_effect(now_), null);
+      end if;
+    end if;
     select jsonb_object_agg(e.key, was->e.key) into before_ from jsonb_each(patch) e;
     before_ := jsonb_build_object('before', public.audit_brief(before_), 'after', public.audit_brief(patch));
   else raise exception 'Unknown action.';
@@ -1715,7 +1788,10 @@ create or replace function public.apply_staff_role() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
   if tg_op = 'DELETE' then
-    if old.email is not null then perform public.set_profile_role(old.email, 'MEMBER', true); end if;
+    if old.email is not null then
+      -- a suspended member stays suspended
+      perform public.set_profile_role(old.email, 'MEMBER', not exists (select 1 from public.members m where m.email = lower(trim(old.email)) and m.status = 'SUSPENDED'));
+    end if;
     return old;
   end if;
   if tg_op = 'UPDATE' and old.email is not null and old.email is distinct from new.email then
@@ -2230,6 +2306,9 @@ revoke all on function public.member_totals(jsonb) from public, anon, authentica
 revoke all on function public.member_paid_in(jsonb) from public, anon, authenticated;
 revoke all on function public.member_entry_kind(jsonb) from public, anon, authenticated;
 revoke all on function public.post_member_entry(text, text, text, text, numeric, numeric, boolean, text) from public, anon, authenticated;
+revoke all on function public.member_effect(jsonb) from public, anon, authenticated;
+revoke all on function public.member_of_entry(jsonb) from public, anon, authenticated;
+revoke all on function public.change_member_effect(text, jsonb, jsonb) from public, anon, authenticated;
 revoke all on function public.member_take(jsonb, numeric) from public, anon, authenticated;
 revoke all on function public.authorize_member_login(text, text) from public, anon;
 grant execute on function public.authorize_member_login(text, text) to authenticated;
