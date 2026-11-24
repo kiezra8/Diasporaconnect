@@ -1492,11 +1492,12 @@ begin
   select * into p from public.profiles where id = p_user;
   if not found or p.role <> 'MEMBER' or p.member_id is not null then return; end if;
   if not exists (select 1 from auth.users where id = p_user and email_confirmed_at is not null) then return; end if;
-  select member_id into m from public.members where email = lower(p.email) order by seq limit 1;
+  select member_id into m from public.members where trim(email) = lower(trim(p.email)) order by seq limit 1;
   if m is not null then
     perform set_config('app.bypass_guard', 'on', true);
     -- already in the SACCO's records (added by the Admin or Secretary): no KYC
     update public.profiles set member_id = m, kyc_exempt = true,
+           full_name = coalesce((select nullif(x.name, '') from public.members x where x.member_id = m), full_name),
            active = active and not exists (select 1 from public.members x where x.member_id = m and x.status = 'SUSPENDED') where id = p_user;
     perform set_config('app.bypass_guard', 'off', true);
   end if;
@@ -1509,10 +1510,10 @@ declare s record; e text;
 begin
   select lower(email) into e from auth.users where id = p_user and email_confirmed_at is not null;
   if e is null then return; end if;
-  select role, coalesce(active, true) as active into s from public.staff where email = e order by seq limit 1;
+  select role, coalesce(active, true) as active, name into s from public.staff where trim(email) = e order by seq limit 1;
   if found and s.role in ('ADMIN','ACCOUNTANT','SECRETARY','BOARD_MEMBER','FARM_WORKER') then
     perform set_config('app.bypass_guard', 'on', true);
-    update public.profiles set role = s.role::public.app_role, active = s.active where id = p_user;
+    update public.profiles set role = s.role::public.app_role, active = s.active, full_name = coalesce(nullif(full_name, ''), s.name) where id = p_user;
     perform set_config('app.bypass_guard', 'off', true);
   end if;
 end $$;
@@ -1524,7 +1525,9 @@ begin
   insert into public.profiles (id, email, full_name, phone, role)
   values (
     new.id, lower(new.email),
-    regexp_replace(coalesce(new.raw_user_meta_data->>'full_name', ''), '[<>]', '', 'g'),
+    -- a Google account's name is not used: the person types their real names, or the SACCO's record has them
+    case when coalesce(to_jsonb(new)->'raw_app_meta_data'->>'provider', 'email') = 'email'
+         then regexp_replace(coalesce(new.raw_user_meta_data->>'full_name', ''), '[<>]', '', 'g') else '' end,
     regexp_replace(coalesce(new.raw_user_meta_data->>'phone', ''), '[<>]', '', 'g'),
     'MEMBER'
   )
@@ -1584,7 +1587,7 @@ begin
   if auth.uid() is not null and not public.is_staff() then return new; end if;
   if new.email is not null and new.email <> '' then
     perform set_config('app.bypass_guard', 'on', true);
-    update public.profiles p set member_id = new.member_id, kyc_exempt = true, active = (tg_op = 'INSERT' or p.active) and coalesce(new.status, 'ACTIVE') <> 'SUSPENDED'
+    update public.profiles p set member_id = new.member_id, kyc_exempt = true, full_name = coalesce(nullif(new.name, ''), p.full_name), active = (tg_op = 'INSERT' or p.active) and coalesce(new.status, 'ACTIVE') <> 'SUSPENDED'
      where p.email = new.email and p.role = 'MEMBER' and p.member_id is null
        and exists (select 1 from auth.users u where u.id = p.id and u.email_confirmed_at is not null);
     perform set_config('app.bypass_guard', 'off', true);
@@ -1606,7 +1609,7 @@ language plpgsql security definer set search_path = public as $$
 begin
   if new.status = 'APPROVED' and new.member_id is not null and new.user_id is not null then
     perform set_config('app.bypass_guard', 'on', true);
-    update public.profiles set member_id = new.member_id, full_name = coalesce(nullif(full_name, ''), new.full_name)
+    update public.profiles set member_id = new.member_id, full_name = coalesce(nullif(new.full_name, ''), full_name)
      where id = new.user_id and role = 'MEMBER';
     perform set_config('app.bypass_guard', 'off', true);
   end if;
@@ -1642,6 +1645,9 @@ begin
      and (u.email_confirmed_at is not null or u.created_at < now() - interval '2 hours') then
     raise exception 'Sign in to complete your application';
   end if;
+  if coalesce(array_length(regexp_split_to_array(trim(coalesce(app->>'fullName', '')), '\s+'), 1), 0) < 2 then
+    raise exception 'Type your real names, as on your ID.';
+  end if;
   -- members and staff never need an application
   if exists (select 1 from public.profiles where id = p_user_id and (role <> 'MEMBER' or member_id is not null)) then
     raise exception 'This account already has access';
@@ -1668,6 +1674,23 @@ begin
             'userId', p_user_id, 'submittedAt', to_char(now(), 'YYYY-MM-DD')));
   perform set_config('app.bypass_guard', 'off', true);
   return app_id;
+end $$;
+
+-- At sign-in, for a login with no member record yet: links it if the SACCO has a member with the same
+-- (confirmed) email, and says what is missing otherwise. It never gives a staff role.
+create or replace function public.relink_me() returns text
+language plpgsql security definer set search_path = public as $$
+declare p record; e text;
+begin
+  select * into p from public.profiles where id = auth.uid() and active;
+  if not found then return 'none'; end if;
+  if p.role <> 'MEMBER' or p.member_id is not null then return 'linked'; end if;
+  select lower(trim(email)) into e from auth.users where id = auth.uid() and email_confirmed_at is not null;
+  if e is null then return 'none'; end if;
+  perform public.link_member_by_email(auth.uid());
+  if exists (select 1 from public.profiles where id = auth.uid() and member_id is not null) then return 'linked'; end if;
+  if exists (select 1 from public.staff where trim(email) = e and coalesce(active, true)) then return 'staff'; end if;
+  return 'none';
 end $$;
 
 -- Secretary / Admin gives a member an email + password to sign in with. Two steps around the
@@ -1882,6 +1905,8 @@ revoke all on function public.submit_membership_application(uuid, jsonb) from pu
 grant execute on function public.submit_membership_application(uuid, jsonb) to anon, authenticated;
 revoke all on function public.admin_change(text, text, text, jsonb, text) from public, anon;
 grant execute on function public.admin_change(text, text, text, jsonb, text) to authenticated;
+revoke all on function public.relink_me() from public, anon;
+grant execute on function public.relink_me() to authenticated;
 revoke all on function public.reserve_member_no() from public, anon;
 grant execute on function public.reserve_member_no() to authenticated;
 revoke all on function public.audit_brief(jsonb) from public, anon, authenticated;

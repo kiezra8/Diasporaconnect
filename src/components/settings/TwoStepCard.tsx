@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { api } from '../../services/api';
+import { api, forgetMfaSetup } from '../../services/api';
+import AuthenticatorSetup from '../AuthenticatorSetup';
 
 /** A member turns the authenticator app on or off for their own login. Staff always have it. */
 export default function TwoStepCard() {
   const [on, setOn] = useState<boolean | null>(null);
-  const [setup, setSetup] = useState<{ factorId: string; qrCode: string; secret: string } | null>(null);
+  const [setup, setSetup] = useState<{ factorId: string; qrCode: string; secret: string; uri: string } | null>(null);
   const [code, setCode] = useState('');
   const [turningOff, setTurningOff] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -18,7 +19,7 @@ export default function TwoStepCard() {
     setBusy(false);
   };
   const start = () => run(async () => { setCode(''); setSetup(await api.startMfaEnrollment()); });
-  const cancel = () => { setSetup(null); setTurningOff(false); setCode(''); setError(''); };
+  const cancel = () => { forgetMfaSetup(); setSetup(null); setTurningOff(false); setCode(''); setError(''); };
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     run(async () => {
@@ -43,11 +44,7 @@ export default function TwoStepCard() {
       {(setup || turningOff) && (
         <form onSubmit={submit} className="space-y-3 text-xs">
           {setup && (
-            <>
-              <p className="text-slate-600 dark:text-slate-300">Scan with Google Authenticator or any authenticator app.</p>
-              <img src={setup.qrCode} alt="QR code" className="w-44 h-44 bg-white p-2 rounded-xl border border-slate-200" />
-              <p className="font-mono break-all text-slate-600 dark:text-slate-300">{setup.secret}</p>
-            </>
+            <AuthenticatorSetup qrCode={setup.qrCode} secret={setup.secret} uri={setup.uri} />
           )}
           <input value={code} onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" placeholder="6-digit code"
             className="w-40 text-center tracking-[0.3em] bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2.5 text-sm font-mono font-bold text-slate-900 dark:text-white" />

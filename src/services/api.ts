@@ -76,6 +76,9 @@ export interface MembershipApplication {
   };
 }
 
+const MFA_SETUP_KEY = 'dc_mfa_setup';
+export function forgetMfaSetup() { try { sessionStorage.removeItem(MFA_SETUP_KEY); } catch { /* ignore */ } }
+
 /** Why a code email could not be sent, in plain words. */
 export function emailProblem(error: { message: string; code?: string; status?: number }): string {
   const m = `${error.code || ''} ${error.message || ''}`;
@@ -124,9 +127,29 @@ export const api = {
     return api.completeSignIn(data.user!.id, data.session!.access_token);
   },
 
+  /** Opens Google; the person comes back to /signin. Only their email is used, never Google's version of their name. */
+  async signInWithGoogle(): Promise<void> {
+    const r = await fetch(`${SUPABASE_URL}/auth/v1/settings`, { headers: { apikey: SUPABASE_ANON_KEY } }).catch(() => null);
+    if (!r) throw new Error('Cannot reach the SACCO server. Check your internet connection.');
+    const settings = await r.json().catch(() => ({}));
+    if (r.ok && settings?.external?.google === false) throw new Error('Google sign-in is not switched on yet. Use your email and password.');
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: `${window.location.origin}/signin`, queryParams: { prompt: 'select_account' } },
+    });
+    if (error) throw new Error(error.message);
+  },
+
+  /** Back from Google: the same checks as a password sign-in (approval, suspension, two-step login). */
+  async finishGoogleSignIn() {
+    const { data, error } = await supabase.auth.getSession();
+    if (error || !data.session) throw new Error('Google sign-in did not finish. Try again.');
+    return api.completeSignIn(data.session.user.id, data.session.access_token);
+  },
+
   /** Loads the signed-in user's profile and opens their portal (members only once approved). */
   async completeSignIn(userId: string, token: string): Promise<{ session: UserSession; redirectTo: string }> {
-    const { data: profile, error } = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle();
+    let { data: profile, error } = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle();
     if (error || !profile) {
       await supabase.auth.signOut();
       throw new Error(error ? `Could not load your account: ${error.message}` : 'Your account is not set up yet. Contact the SACCO office.');
@@ -156,6 +179,18 @@ export const api = {
       const { data: factors } = await supabase.auth.mfa.listFactors();
       const verified = (factors?.totp || [])[0];
       if (verified) throw new AuthFlowError('MFA_REQUIRED', 'Enter the 6-digit code from your authenticator app.', { factorId: verified.id, userId });
+    }
+
+    if (profile.role === 'MEMBER' && !profile.member_id) {
+      // the SACCO may already have this person under the same email
+      const { data: link } = await supabase.rpc('relink_me');
+      if (link === 'linked') {
+        const again = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle();
+        if (again.data) profile = again.data;
+      } else if (link === 'staff') {
+        await supabase.auth.signOut();
+        throw new Error(`${profile.email} is in the staff list but its role is not active. In Supabase, run roles.sql with this email (Admin), or save this person again in Settings → Task Assignments.`);
+      }
     }
 
     if (profile.role === 'MEMBER' && !profile.member_id) {
@@ -241,9 +276,14 @@ export const api = {
   },
 
   /** Staff, first sign-in: create an authenticator-app factor and return its QR code. */
-  async startMfaEnrollment(): Promise<{ factorId: string; qrCode: string; secret: string }> {
-    // remove half-finished set-ups from earlier attempts
+  async startMfaEnrollment(): Promise<{ factorId: string; qrCode: string; secret: string; uri: string }> {
     const { data: list } = await supabase.auth.mfa.listFactors();
+    // the page reloaded while the person was in their authenticator app: keep the same key
+    try {
+      const kept = JSON.parse(sessionStorage.getItem(MFA_SETUP_KEY) || 'null');
+      if (kept && (list?.all || []).some(f => f.id === kept.factorId && f.status !== 'verified')) return kept;
+    } catch { /* start again */ }
+    // remove half-finished set-ups from earlier attempts
     for (const f of list?.all || []) {
       if (f.factor_type === 'totp' && f.status !== 'verified') await supabase.auth.mfa.unenroll({ factorId: f.id });
     }
@@ -253,7 +293,9 @@ export const api = {
       issuer: 'Diaspora Connect SACCO',
     });
     if (error || !data) throw new Error(error?.message || 'Could not start two-step login set-up.');
-    return { factorId: data.id, qrCode: data.totp.qr_code, secret: data.totp.secret };
+    const setup = { factorId: data.id, qrCode: data.totp.qr_code, secret: data.totp.secret, uri: data.totp.uri };
+    try { sessionStorage.setItem(MFA_SETUP_KEY, JSON.stringify(setup)); } catch { /* not essential */ }
+    return setup;
   },
 
   /** Staff: check the 6-digit code (set-up or every sign-in), then open the portal. */
@@ -261,7 +303,8 @@ export const api = {
     const clean = (code || '').replace(/\D/g, '');
     if (clean.length !== 6) throw new Error('Enter the 6-digit code from your authenticator app.');
     const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId, code: clean });
-    if (error) throw new Error(/invalid|expired/i.test(error.message) ? 'That code is wrong or has expired. Try the newest code.' : error.message);
+    if (error) throw new Error(/invalid|expired/i.test(error.message) ? 'That code is wrong or has expired. Try the newest code, and set your phone’s time to automatic.' : error.message);
+    forgetMfaSetup();
     const { data } = await supabase.auth.getSession();
     if (!data.session) throw new Error('Your sign-in expired. Please sign in again.');
     return api.completeSignIn(data.session.user.id, data.session.access_token);
@@ -275,7 +318,8 @@ export const api = {
   },
   async confirmTwoStep(factorId: string, code: string) {
     const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId, code });
-    if (error) throw new Error(/invalid|expired/i.test(error.message) ? 'That code is wrong or has expired. Try the newest code.' : error.message);
+    if (error) throw new Error(/invalid|expired/i.test(error.message) ? 'That code is wrong or has expired. Try the newest code, and set your phone’s time to automatic.' : error.message);
+    forgetMfaSetup();
   },
   async turnOffTwoStep(code: string) {
     const { data } = await supabase.auth.mfa.listFactors();

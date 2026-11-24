@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { api, AuthFlowError } from '../services/api';
+import { api, AuthFlowError, forgetMfaSetup } from '../services/api';
 import { supabase } from '../services/supabase';
 import PasswordInput from '../components/PasswordInput';
+import GoogleButton from '../components/GoogleButton';
+import AuthenticatorSetup from '../components/AuthenticatorSetup';
 import { Sun, Moon, CheckCircle2, Clock, ShieldCheck } from 'lucide-react';
 
-// read before Supabase clears it: opened from the link in the confirmation email
+// read before Supabase clears it: opened from the link in the confirmation email, or back from Google
 const OPENED = typeof window === 'undefined' ? '' : `${window.location.pathname}${window.location.hash}`;
 let linkHandled = false;
 
@@ -24,6 +26,7 @@ export default function SignIn() {
   const [mfaFactorId, setMfaFactorId] = useState('');
   const [mfaQr, setMfaQr] = useState('');
   const [mfaSecret, setMfaSecret] = useState('');
+  const [mfaUri, setMfaUri] = useState('');
   const [mfaCode, setMfaCode] = useState('');
 
   const [errorMessage, setErrorMessage] = useState('');
@@ -33,10 +36,16 @@ export default function SignIn() {
   useEffect(() => {
     if (linkHandled || !OPENED.startsWith('/signin#')) return;
     linkHandled = true;
-    if (/error/.test(OPENED)) setErrorMessage('That link has expired or was already used. Sign in, or ask for a new code.');
+    if (/error=/.test(OPENED)) {
+      setErrorMessage(/otp|link/i.test(OPENED) ? 'That link has expired or was already used. Sign in, or ask for a new code.'
+        : /access_denied/.test(OPENED) ? 'Google sign-in was cancelled.' : 'Sign-in did not finish. Try again.');
+    }
     else if (/type=signup/.test(OPENED)) {
       setSuccessMessage('Email confirmed. Sign in with your password.');
       supabase.auth.getSession().then(() => supabase.auth.signOut());
+    } else if (/access_token=/.test(OPENED) && !/type=/.test(OPENED)) {
+      setBusy(true);
+      api.finishGoogleSignIn().then(res => navigate(res.redirectTo)).catch(handleAuthError).finally(() => setBusy(false));
     }
   }, []);
 
@@ -57,6 +66,14 @@ export default function SignIn() {
       const res = await api.login(email, password);
       navigate(res.redirectTo);
     } catch (err) {
+      await handleAuthError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // what a sign-in (password or Google) still needs
+  async function handleAuthError(err) {
       if (err instanceof AuthFlowError) {
         if (err.code === 'EMAIL_NOT_CONFIRMED') { setMode('verify'); setErrorMessage(err.message); }
         else if (err.code === 'APPLICATION_PENDING') { setActiveRegApp(err.extra.application); setMode('pending_approval'); }
@@ -65,7 +82,7 @@ export default function SignIn() {
         else if (err.code === 'MFA_ENROLL') {
           try {
             const f = await api.startMfaEnrollment();
-            setMfaFactorId(f.factorId); setMfaQr(f.qrCode); setMfaSecret(f.secret); setMfaCode('');
+            setMfaFactorId(f.factorId); setMfaQr(f.qrCode); setMfaSecret(f.secret); setMfaUri(f.uri); setMfaCode('');
             setMode('mfa_enroll');
           } catch (e2) {
             await supabase.auth.signOut();
@@ -73,15 +90,12 @@ export default function SignIn() {
           }
         }
         else if (err.code === 'NO_APPLICATION') {
-          navigate('/signup/details', { state: { complete: true, userId: err.extra.userId, email: err.extra.email || email, fullName: err.extra.fullName || '' } });
+          navigate('/signup/details', { state: { complete: true, userId: err.extra.userId, email: err.extra.email || email } });
         }
       } else {
         setErrorMessage(err?.message || 'Login failed. Please check your credentials.');
       }
-    } finally {
-      setBusy(false);
-    }
-  };
+  }
 
   // ── Two-step login (staff) ────────────────────────────────────────────────
   const handleMfaSubmit = async (e) => {
@@ -93,13 +107,15 @@ export default function SignIn() {
       setMfaQr(''); setMfaSecret(''); setMfaCode(''); setPassword('');
       navigate(res.redirectTo);
     } catch (err) {
-      setErrorMessage(err?.message || 'Could not check the code.');
+      if (err instanceof AuthFlowError) await handleAuthError(err);
+      else setErrorMessage(err?.message || 'Could not check the code.');
     } finally {
       setBusy(false);
     }
   };
 
   const cancelMfa = async () => {
+    forgetMfaSetup();
     await supabase.auth.signOut();
     setMfaFactorId(''); setMfaQr(''); setMfaSecret(''); setMfaCode('');
     setMode('signin');
@@ -189,6 +205,7 @@ export default function SignIn() {
               <button type="button" onClick={() => navigate('/reset-password', { state: { email } })} className="text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline">Forgot password?</button>
             </div>
             <button type="submit" disabled={busy} className={btnCls}>{busy ? 'Signing in…' : 'Sign In'}</button>
+            <GoogleButton onError={setErrorMessage} />
             <div className="pt-2 text-center text-xs text-slate-500">
               Don't have an account?{' '}
               <button type="button" onClick={() => navigate('/signup/details')}
@@ -211,7 +228,7 @@ export default function SignIn() {
               style={{ backgroundColor: isDark ? '#020617' : '#f8fafc', borderColor: isDark ? '#334155' : '#cbd5e1', color: isDark ? '#34d399' : '#059669' }} />
             <button type="submit" disabled={busy} className={btnCls}>{busy ? 'Checking…' : 'Continue'}</button>
             <div className="text-center text-xs text-slate-500">
-              Lost your phone? Ask the Admin to reset your two-step login.{' '}
+              No code in your app, or lost your phone? Ask the Admin to reset your two-step login.{' '}
               <button type="button" onClick={cancelMfa} className="font-bold text-emerald-600 dark:text-emerald-400 hover:underline">Cancel</button>
             </div>
           </form>
@@ -227,20 +244,10 @@ export default function SignIn() {
             </div>
             <ol className="text-xs text-slate-500 space-y-1 list-decimal pl-4">
               <li>Install an authenticator app (Google Authenticator, Microsoft Authenticator or Authy).</li>
-              <li>In the app, add an account and scan this code.</li>
+              <li>Add Diaspora Connect to it, using one of the ways below.</li>
               <li>Enter the 6-digit code the app shows.</li>
             </ol>
-            {mfaQr && (
-              <div className="flex justify-center">
-                <img src={mfaQr} alt="Two-step login QR code" className="w-44 h-44 bg-white p-2 rounded-xl border border-slate-200" />
-              </div>
-            )}
-            {mfaSecret && (
-              <p className="text-[11px] text-center text-slate-500">
-                Can't scan? Type this key in the app:<br />
-                <span className="font-mono font-bold break-all select-all" style={{ color: isDark ? '#e2e8f0' : '#0f172a' }}>{mfaSecret}</span>
-              </p>
-            )}
+            <AuthenticatorSetup qrCode={mfaQr} secret={mfaSecret} uri={mfaUri} />
             <input type="text" inputMode="numeric" maxLength={6} required autoFocus autoComplete="one-time-code" placeholder="000000"
               value={mfaCode} onChange={(e) => setMfaCode(e.target.value.replace(/[^0-9]/g, ''))}
               className="w-full text-center font-mono text-xl font-bold tracking-[6px] py-3 rounded-xl border focus:outline-none focus:ring-2 focus:ring-emerald-500"
@@ -319,7 +326,7 @@ export default function SignIn() {
             </div>
 
             <button type="button"
-              onClick={() => { setMode('signin'); setErrorMessage(''); setSuccessMessage('Your application is recorded. Once approved, use your email and password to sign in.'); }}
+              onClick={() => { setMode('signin'); setErrorMessage(''); setSuccessMessage('Your application is recorded. Once approved, you can sign in.'); }}
               className="w-full py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs transition cursor-pointer">
               Return to Sign In
             </button>
