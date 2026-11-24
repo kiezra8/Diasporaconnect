@@ -36,6 +36,14 @@ function ask(question) {
   });
 }
 
+function askPlain(question) {
+  if (!process.stdin.isTTY) stop('Run this in a normal terminal.');
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.question(question, (a) => { rl.close(); resolve(a.trim()); });
+  });
+}
+
 async function call(token, method, body) {
   const r = await fetch(API, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) })
     .catch(() => stop('Could not reach Supabase. Check your internet.'));
@@ -89,6 +97,21 @@ function report(c) {
   console.log('');
 }
 
+/** Sends one real email through Resend first, so a wrong key or unverified domain is found before anything changes. */
+async function checkResend(key) {
+  const to = await askPlain('Your own email, for a trial message: ');
+  if (!/^\S+@\S+\.\S+$/.test(to)) stop('That is not an email address.');
+  const r = await fetch('https://api.resend.com/emails', {
+    method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from: `${SENDER_NAME} <${SENDER_EMAIL}>`, to, subject: 'Diaspora Connect email works', text: 'The sign-up and password codes will now come from Diaspora Connect.' }),
+  }).catch(() => stop('Could not reach Resend. Check your internet.'));
+  const d = await r.json().catch(() => ({}));
+  if (r.ok) return console.log(`✓ Trial message sent to ${to}.`);
+  if (r.status === 401 || /api key/i.test(d.message || '')) stop('Resend did not accept the API key. Make a new one at resend.com/api-keys.');
+  if (/not verified|domain/i.test(d.message || '')) stop(`Resend: ${d.message}\n  Open resend.com/domains, choose diasporaconnectt.com and press Verify. It must say "Verified".`);
+  stop(`Resend refused: ${d.message || r.status}`);
+}
+
 async function testEmail(email) {
   if (!/^\S+@\S+\.\S+$/.test(email || '')) stop('Write the email too:  node supabase/setup-email.mjs --test you@mail.com');
   const src = fs.readFileSync(path.join(here, '..', 'src', 'services', 'supabase.ts'), 'utf8');
@@ -111,6 +134,7 @@ async function main() {
   if (flag === '--check') return report(current);
   const key = process.env.RESEND_API_KEY || await ask('Resend API key (hidden): ');
   if (!key.startsWith('re_')) stop('That is not a Resend API key (it starts with re_).');
+  await checkResend(key);
   await call(token, 'PATCH', settings(current, key));
   report(await call(token, 'GET'));
   console.log('Now test it:  node supabase/setup-email.mjs --test your@email.com\n');

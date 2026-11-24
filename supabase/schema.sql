@@ -765,7 +765,11 @@ begin
     mid := new.member_id; ok := coalesce(new.status, 'ACTIVE') <> 'SUSPENDED';
   end if;
   perform set_config('app.bypass_guard', 'on', true);
-  update public.profiles set active = ok where member_id = mid and role = 'MEMBER' and active is distinct from ok;
+  if tg_op = 'DELETE' then
+    update public.profiles set active = false, member_id = null, kyc_exempt = false where member_id = mid and role = 'MEMBER';
+  else
+    update public.profiles set active = ok where member_id = mid and role = 'MEMBER' and active is distinct from ok;
+  end if;
   perform set_config('app.bypass_guard', 'off', true);
   return coalesce(new, old);
 end $$;
@@ -773,6 +777,54 @@ drop trigger if exists member_access on public.members;
 create trigger member_access after update or delete on public.members for each row execute function public.member_access();
 update public.profiles p set active = false
   from public.members m where m.member_id = p.member_id and p.role = 'MEMBER' and p.active and m.status = 'SUSPENDED';
+
+-- Member numbers are never used twice, even after a member is deleted (old records stay under the old number)
+create table if not exists public.retired_member_nos (member_id text primary key, retired_at timestamptz not null default now());
+create or replace function public.member_number() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare n bigint;
+begin
+  if tg_op = 'DELETE' then
+    insert into public.retired_member_nos (member_id) values (old.member_id) on conflict do nothing;
+    return old;
+  end if;
+  if tg_when = 'BEFORE' then
+    if exists (select 1 from public.retired_member_nos where member_id = coalesce(new.data->>'memberId', new.id)) and auth.uid() is not null then
+      raise exception 'The number % belonged to a deleted member. Add the member again to get a new number.', coalesce(new.data->>'memberId', new.id);
+    end if;
+    return new;
+  end if;
+  n := substring(new.member_id from '^DC-([0-9]{1,9})$')::bigint;
+  if n is not null then
+    insert into public.app_settings (key, value) values ('last_member_no', to_jsonb(n))
+    on conflict (key) do update set value = to_jsonb(greatest(n, coalesce(public.jnum(app_settings.value #>> '{}'), 0)::bigint));
+  end if;
+  return new;
+end $$;
+drop trigger if exists a1_member_number on public.members;
+create trigger a1_member_number before insert on public.members for each row execute function public.member_number();
+drop trigger if exists member_number_after on public.members;
+create trigger member_number_after after insert or delete on public.members for each row execute function public.member_number();
+insert into public.app_settings (key, value)
+select 'last_member_no', to_jsonb(max(n)) from (
+  select substring(member_id from '^DC-([0-9]{1,9})$')::bigint n from public.members
+  union all select substring(member_id from '^DC-([0-9]{1,9})$')::bigint from public.profiles
+  union all select substring(member_id from '^DC-([0-9]{1,9})$')::bigint from public.payment_requests
+  union all select substring(member_id from '^DC-([0-9]{1,9})$')::bigint from public.transactions) x
+having max(n) is not null
+on conflict (key) do update set value = to_jsonb(greatest(coalesce(public.jnum(app_settings.value #>> '{}'), 0)::bigint, (excluded.value #>> '{}')::bigint));
+
+-- The next member number, given to one person only
+create or replace function public.reserve_member_no() returns text
+language plpgsql security definer set search_path = public as $$
+declare n bigint;
+begin
+  if not public.kyc_desk() then raise exception 'Only the Secretary or Admin can add members.'; end if;
+  insert into public.app_settings (key, value) values ('last_member_no', to_jsonb(1))
+  on conflict (key) do update set value = to_jsonb(coalesce(public.jnum(app_settings.value #>> '{}'), 0)::bigint + 1)
+  returning (value #>> '{}')::bigint into n;
+  return 'DC-' || lpad(n::text, greatest(3, length(n::text)), '0');
+end $$;
 
 -- Savings, shares and monthly contributions change only through an approved order (below), a dividend, or the Admin
 create or replace function public.guard_member_money() returns trigger
@@ -1152,6 +1204,71 @@ begin
   return p_id || ' approved: ' || cnt || ' share(s) credited.';
 end $$;
 
+-- ── The Admin edits or deletes any record, always with a reason. The change and the audit entry are saved together. ──
+create or replace function public.audit_brief(d jsonb) returns jsonb
+language sql immutable set search_path = public as $$
+  select coalesce(jsonb_object_agg(e.key, case when length(e.value::text) > 300 then to_jsonb('(long value)'::text) else e.value end), '{}'::jsonb)
+    from jsonb_each(coalesce(d, '{}'::jsonb)) e
+$$;
+create or replace function public.admin_change(p_table text, p_id text, p_action text, p_patch jsonb, p_reason text) returns text
+language plpgsql security definer set search_path = public as $$
+declare
+  was jsonb; now_ jsonb; patch jsonb := coalesce(p_patch, '{}'::jsonb); why text := trim(coalesce(p_reason, ''));
+  k text; aid text := 'AUD-' || replace(gen_random_uuid()::text, '-', ''); before_ jsonb;
+begin
+  if not public.is_admin() then raise exception 'Only the Admin can do this.'; end if;
+  if length(why) < 3 then raise exception 'Give a reason.'; end if;
+  if p_table <> all (array['members','member_applications','kyc_submissions','payment_requests','share_conversions','loans','transactions','investors',
+      'dividends','period_closes','sms_messages','staff','task_assignments','chat_messages','cattle','milk_logs','cow_milk_records','health_records',
+      'breeding_records','feed_inventory']) then raise exception 'This record cannot be changed here.'; end if;
+  execute format('select data from public.%I where id = $1 for update', p_table) into was using p_id;
+  if was is null then raise exception 'The record was not found. It may already be deleted.'; end if;
+
+  if p_action = 'delete' then
+    perform set_config('app.bypass_guard', 'on', true);
+    execute format('delete from public.%I where id = $1', p_table) using p_id;
+    before_ := public.audit_brief(was);
+  elsif p_action = 'edit' then
+    if p_table = 'chat_messages' then raise exception 'A chat message can be deleted, not rewritten.'; end if;
+    if jsonb_typeof(patch) <> 'object' then raise exception 'Nothing to change.'; end if;
+    patch := patch - 'id' - 'verifiedUid' - 'accountantUid' - 'postedTransactionId' - 'viaChat';
+    if p_table in ('members', 'payment_requests', 'share_conversions', 'member_applications', 'kyc_submissions') then patch := patch - 'memberId'; end if;
+    -- money moves only through Approve: an order's progress is never typed in
+    if p_table in ('payment_requests', 'share_conversions') then
+      patch := patch - 'status' - 'accountantApproved' - 'adminApproved' - 'verifiedBy' - 'approvedBy' - 'tid' - 'payTo' - 'payoutTid' - 'receivedAt';
+    end if;
+    if p_table = 'member_applications' then patch := patch - 'status' - 'secretaryApproved' - 'adminApproved' - 'userId'; end if;
+    if patch = '{}'::jsonb then raise exception 'Nothing to change.'; end if;
+    now_ := was || patch;
+    if p_table = 'members' then
+      if lower(trim(coalesce(now_->>'email', ''))) <> '' and exists (select 1 from public.members m where m.email = lower(trim(now_->>'email')) and m.id <> p_id) then
+        raise exception 'Another member already has this email.';
+      end if;
+      now_ := public.member_totals(now_);
+    elsif p_table = 'payment_requests' then
+      if coalesce(public.jnum(now_->>'amount'), 0) <= 0 then raise exception 'The amount must be more than zero.'; end if;
+      -- changed after it was checked: it must be checked again
+      if was->>'status' = 'VERIFIED_AWAITING_ADMIN' then
+        now_ := (now_ - 'verifiedUid' - 'verifiedBy' - 'verifiedAt') || jsonb_build_object('status', 'PENDING_VERIFICATION');
+      end if;
+    elsif p_table = 'share_conversions' and was->>'status' = 'PENDING' then
+      now_ := (now_ - 'accountantUid' - 'accountantApprovedBy' - 'accountantApprovedAt') || jsonb_build_object('accountantApproved', false);
+    end if;
+    perform set_config('app.bypass_guard', 'on', true);
+    execute format('update public.%I set data = $2 where id = $1', p_table) using p_id, now_;
+    select jsonb_object_agg(e.key, was->e.key) into before_ from jsonb_each(patch) e;
+    before_ := jsonb_build_object('before', public.audit_brief(before_), 'after', public.audit_brief(patch));
+  else raise exception 'Unknown action.';
+  end if;
+  perform set_config('app.bypass_guard', 'off', true);
+  insert into public.audit_log (id, data) values (aid, jsonb_build_object('id', aid, 'at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'action', case when p_action = 'delete' then 'adminDelete' else 'adminEdit' end, 'entity', p_table, 'entityId', p_id,
+    'summary', case when p_action = 'delete' then 'Deleted ' else 'Edited ' end || p_table || ' ' || p_id
+       || coalesce(' (' || coalesce(was->>'name', was->>'memberName', was->>'fullName') || ')', ''),
+    'reason', left(why, 300), 'details', left(before_::text, 20000)));
+  return case when p_action = 'delete' then 'Deleted.' else 'Saved.' end;
+end $$;
+
 -- Membership applications: Secretary vetting + Admin approval; applicants change only contact details
 create or replace function public.guard_application() returns trigger
 language plpgsql security definer set search_path = public as $$
@@ -1265,7 +1382,9 @@ drop trigger if exists chat_append_only on public.chat_messages;
 create or replace function public.chat_is_append_only() returns trigger
 language plpgsql as $$
 begin
-  if auth.uid() is not null then raise exception 'Chat messages cannot be changed or deleted.'; end if;
+  if auth.uid() is not null and not (tg_op = 'DELETE' and coalesce(current_setting('app.bypass_guard', true), '') = 'on') then
+    raise exception 'Chat messages cannot be changed or deleted.';
+  end if;
   return coalesce(new, old);
 end $$;
 create trigger chat_append_only before update or delete on public.chat_messages
@@ -1465,7 +1584,7 @@ begin
   if auth.uid() is not null and not public.is_staff() then return new; end if;
   if new.email is not null and new.email <> '' then
     perform set_config('app.bypass_guard', 'on', true);
-    update public.profiles p set member_id = new.member_id, kyc_exempt = true
+    update public.profiles p set member_id = new.member_id, kyc_exempt = true, active = (tg_op = 'INSERT' or p.active) and coalesce(new.status, 'ACTIVE') <> 'SUSPENDED'
      where p.email = new.email and p.role = 'MEMBER' and p.member_id is null
        and exists (select 1 from auth.users u where u.id = p.id and u.email_confirmed_at is not null);
     perform set_config('app.bypass_guard', 'off', true);
@@ -1498,7 +1617,7 @@ create trigger on_application_approved after insert or update on public.member_a
   for each row execute function public.on_application_approved();
 
 -- ════════════════════════════════════════════════════════════════════════════
---  6. SIGN-UP: an application is only accepted with complete KYC
+--  6. SIGN-UP: an application needs the personal details; Secretary and Admin approve it
 -- ════════════════════════════════════════════════════════════════════════════
 create or replace function public.submit_membership_application(p_user_id uuid, p_application jsonb)
 returns text
@@ -1506,7 +1625,6 @@ language plpgsql security definer set search_path = public as $$
 declare
   u record;
   app jsonb;
-  k jsonb;
   missing text;
   app_id text;
 begin
@@ -1516,7 +1634,6 @@ begin
     raise exception 'Too many applications right now. Please try again in an hour.';
   end if;
   app := regexp_replace(p_application::text, '[<>]', '', 'g')::jsonb;
-  k := case when jsonb_typeof(app->'kyc') = 'object' then app->'kyc' else '{}'::jsonb end;
 
   select id, email, created_at, email_confirmed_at into u from auth.users where id = p_user_id;
   if not found then raise exception 'Account not found'; end if;
@@ -1541,20 +1658,11 @@ begin
    where coalesce(trim(app->>f), '') = '';
   if missing is not null then raise exception 'Missing personal details: %', missing; end if;
 
-  select string_agg(f, ', ') into missing
-    from unnest(array['idType','idNumber','dateOfBirth','nationality','countryOfResidence','address','occupation',
-                      'sourceOfFunds','nextOfKinName','nextOfKinRelationship','nextOfKinPhone','idFrontImage','selfieImage']) f
-   where coalesce(trim(k->>f), '') = '';
-  if missing is not null then raise exception 'KYC incomplete: %', missing; end if;
-  if (k->>'idFrontImage') not like 'data:image/%' or (k->>'selfieImage') not like 'data:image/%' then
-    raise exception 'The ID photo and selfie must be images.';
-  end if;
-
   app_id := 'REG-' || lpad(nextval('public.member_application_no')::text, 4, '0');
   perform set_config('app.bypass_guard', 'on', true);
   insert into public.member_applications (id, user_id, data)
   values (app_id, p_user_id,
-          (app - 'password') || jsonb_build_object(
+          (app - 'password' - 'kyc') || jsonb_build_object(
             'id', app_id, 'email', lower(u.email), 'status', 'PENDING_APPROVAL',
             'secretaryApproved', false, 'adminApproved', false, 'memberId', null,
             'userId', p_user_id, 'submittedAt', to_char(now(), 'YYYY-MM-DD')));
@@ -1616,7 +1724,7 @@ declare t text;
 begin
   foreach t in array array['profiles','members','member_applications','kyc_submissions','payment_requests','share_conversions','loans',
     'transactions','investors','dividends','period_closes','sms_messages','audit_log','staff','task_assignments','app_settings',
-    'mobile_money_payments','chat_messages','cattle','milk_logs','cow_milk_records','health_records','breeding_records','feed_inventory']
+    'mobile_money_payments','chat_messages','retired_member_nos','cattle','milk_logs','cow_milk_records','health_records','breeding_records','feed_inventory']
   loop
     execute format('alter table public.%I enable row level security', t);
   end loop;
@@ -1772,6 +1880,12 @@ revoke execute on function public.apply_directory_role(uuid) from public, anon, 
 revoke execute on function public.set_profile_role(text, public.app_role, boolean) from public, anon, authenticated;
 revoke all on function public.submit_membership_application(uuid, jsonb) from public;
 grant execute on function public.submit_membership_application(uuid, jsonb) to anon, authenticated;
+revoke all on function public.admin_change(text, text, text, jsonb, text) from public, anon;
+grant execute on function public.admin_change(text, text, text, jsonb, text) to authenticated;
+revoke all on function public.reserve_member_no() from public, anon;
+grant execute on function public.reserve_member_no() to authenticated;
+revoke all on function public.audit_brief(jsonb) from public, anon, authenticated;
+revoke all on public.retired_member_nos from anon, authenticated;
 revoke all on function public.approve_payment(text) from public, anon;
 grant execute on function public.approve_payment(text) to authenticated;
 revoke all on function public.approve_share_conversion(text) from public, anon;

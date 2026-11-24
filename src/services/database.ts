@@ -48,6 +48,7 @@ const TABLES: TableCfg[] = [
 const SETTINGS: Record<string, string> = {
   [STORAGE_KEYS.SHARE_PAR]: 'share_par_value',
   [STORAGE_KEYS.SMS_SETTINGS]: 'sms_settings',
+  [STORAGE_KEYS.LAST_MEMBER_NO]: 'last_member_no', // kept by the database
 };
 const BY_KEY = new Map(TABLES.map(t => [t.key, t]));
 const BY_TABLE = new Map(TABLES.map(t => [t.table, t]));
@@ -243,7 +244,7 @@ async function pushKey(key: string) {
         for (const c of chunk) {
           const one = await supabase.from(cfg.table).insert({ id: c.id, data: c.data });
           if (!one.error) known[c.id] = c.h;
-          else if (one.error.code === '23505' && writer) await saveOne(c);
+          // the number is already taken by another record: never overwrite it
           else if (one.error.code === '23505' || isDenied(one.error)) denied = true;
           else throw one.error;
         }
@@ -272,6 +273,7 @@ async function pushKey(key: string) {
 }
 
 async function pushSetting(key: string) {
+  if (key === STORAGE_KEYS.LAST_MEMBER_NO) return;
   const value = readLocal(key);
   if (value === undefined) return;
   const h = hashOf(value);
@@ -507,6 +509,19 @@ export const database = {
   },
 
   /** The database checks the order, credits the member and posts the ledger in one step. */
+  rowsOf: (table: string): Row[] => { const cfg = BY_TABLE.get(table); const l = cfg && readLocal(cfg.key); return Array.isArray(l) ? l : []; },
+  /** Admin edits or deletes one record; the database saves it together with the reason. */
+  async adminChange(table: string, id: string, action: 'edit' | 'delete', patch: Row, reason: string): Promise<{ success: boolean; msg: string }> {
+    if (!active) return { success: false, msg: 'This needs an internet connection.' };
+    try {
+      await flushAll();
+      const { data, error } = await supabase.rpc('admin_change', { p_table: table, p_id: id, p_action: action, p_patch: patch, p_reason: reason });
+      if (error) return { success: false, msg: error.code === 'PGRST202' ? 'Run the latest supabase/schema.sql in Supabase first.' : error.message };
+      for (const k of new Set([BY_TABLE.get(table)!.key, STORAGE_KEYS.AUDIT])) await pullTable(BY_KEY.get(k)!, true).catch(() => {});
+      announce();
+      return { success: true, msg: String(data || 'Saved.') };
+    } catch { return { success: false, msg: 'No internet. Nothing was changed.' }; }
+  },
   approvePayment: (id: string) => approveRpc('approve_payment', id, [STORAGE_KEYS.PAYMENT_REQUESTS, STORAGE_KEYS.MEMBERS, STORAGE_KEYS.TRANSACTIONS]),
   approveShareConversion: (id: string) => approveRpc('approve_share_conversion', id, [STORAGE_KEYS.SHARE_CONVERSIONS, STORAGE_KEYS.MEMBERS, STORAGE_KEYS.TRANSACTIONS]),
 

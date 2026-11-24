@@ -10,7 +10,7 @@ import { database } from '../../services/database';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import { applyTheme, getTheme } from '../../services/theme';
 import {
-  SaccoFarmStore, requireReason, holdReason,
+  SaccoFarmStore, MEMBER_TYPES, requireReason, holdReason,
   SaccoMember,
   SaccoLoan,
   PettyCashTransaction,
@@ -26,18 +26,16 @@ import {
   classifyIncome,
   toLedgerLines,
   buildTrialBalance,
-  KycSubmission,
   getMemberPhoto,
 } from '../../services/saccoFarmStore';
 import AccountingWorkspace from '../../components/accounting/AccountingWorkspace';
 import PaymentRequestQueue from '../../components/approvals/PaymentRequestQueue';
-import KycReviewPanel from '../../components/kyc/KycReviewPanel';
+import AdminDataPanel from '../../components/settings/AdminDataPanel';
 import SaccoAIAdvisor from '../../components/ai/SaccoAIAdvisor';
 import PeriodCloseDividends from '../../components/accounting/PeriodCloseDividends';
 import TaskAssignmentsPanel from '../../components/settings/TaskAssignmentsPanel';
 import AuditTrailPanel from '../../components/settings/AuditTrailPanel';
 import SmsCenterPanel from '../../components/settings/SmsCenterPanel';
-import ApplicationKycSummary from '../../components/kyc/ApplicationKycSummary';
 import ReportBarChart from '../../components/charts/ReportBarChart';
 import { htmlBarChart, PRINT_CHART_CSS } from '../../components/charts/printBarChart';
 import {
@@ -87,10 +85,12 @@ import {
   Trash2,
   Repeat,
   MessageSquare,
+  Pencil,
 } from 'lucide-react';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 type TabId =
+  | 'data'
   | 'dashboard'
   | 'members'
   | 'shares'
@@ -191,7 +191,6 @@ export default function AdminPortal() {
   // ── Approvals queue ────────────────────────────────────────────────────────
   const [shareConversionRequests, setShareConversionRequests] = useState<ShareConversionRequest[]>([]);
   const [paymentRequests, setPaymentRequests] = useState<MemberPaymentRequest[]>([]);
-  const [kycSubmissions, setKycSubmissions] = useState<KycSubmission[]>([]);
 
   const [memberApps, setMemberApps] = useState<any[]>([]);
 
@@ -469,7 +468,6 @@ export default function AdminPortal() {
     setInvestors(SaccoFarmStore.getInvestors());
     setShareConversionRequests(SaccoFarmStore.getShareConversionRequests());
     setPaymentRequests(SaccoFarmStore.getPaymentRequests());
-    setKycSubmissions(SaccoFarmStore.getKycSubmissions());
     if (SaccoFarmStore.getFeedInventory) setFeedsList(SaccoFarmStore.getFeedInventory());
     if (SaccoFarmStore.getAllHealthRecords) setHealthRecords(SaccoFarmStore.getAllHealthRecords());
     try {
@@ -633,7 +631,9 @@ export default function AdminPortal() {
       const reason = requireReason(`Register ${newMemberName}`);
       setNewMemberError('');
       setNewMemberBusy(true);
+      let memberId = '';
       try {
+        memberId = await api.reserveMemberNo();
         await api.createMemberLogin(newMemberEmail, newMemberPassword, newMemberName, newMemberPhone);
       } catch (err: any) {
         setNewMemberError(err?.message || 'Could not create the login.');
@@ -643,7 +643,7 @@ export default function AdminPortal() {
       setNewMemberBusy(false);
       holdReason(reason);
       SaccoFarmStore.addMember({
-        memberId: '',
+        memberId,
         name: newMemberName, phone: newMemberPhone,
         email: newMemberEmail, nin: newMemberNin,
         category: newMemberCategory,
@@ -1333,6 +1333,7 @@ export default function AdminPortal() {
   const [savingsDepositAmount, setSavingsDepositAmount] = useState('');
   const [savingsDepositMonth, setSavingsDepositMonth] = useState<'jan' | 'feb' | 'mar' | 'apr' | 'may' | 'jun' | 'jul' | 'aug' | 'sep' | 'oct' | 'nov' | 'dec'>('nov');
   const [savingsDepositRef, setSavingsDepositRef] = useState('');
+  const [savingsDepositOther, setSavingsDepositOther] = useState('');
   const [savingsDepositPurpose, setSavingsDepositPurpose] = useState<'savings' | 'shares' | 'welfare' | 'project' | 'other'>('savings');
 
   const handleRecordSavingsDeposit = (e: React.FormEvent) => {
@@ -1344,6 +1345,7 @@ export default function AdminPortal() {
     const res = SaccoFarmStore.applyMemberDeposit({
       memberId: target.memberId,
       purpose: savingsDepositPurpose,
+      otherLabel: savingsDepositPurpose === 'other' ? savingsDepositOther.trim() : undefined,
       amount,
       month: savingsDepositMonth,
       method: 'Bank Wire',
@@ -1470,8 +1472,7 @@ export default function AdminPortal() {
     const pendingMemberRegCount = memberApps.filter(a => !a.adminApproved && a.status === 'PENDING_APPROVAL').length;
     const pendingShareConvCount = shareConversionRequests.filter(r => !r.adminApproved && r.status === 'PENDING').length;
     const pendingPaymentCount = paymentRequests.filter(r => r.status === 'VERIFIED_AWAITING_ADMIN').length;
-    const pendingKycCount = kycSubmissions.filter(k => k.status === 'PENDING').length;
-    const totalPendingApprovals = pendingPaymentCount + pendingMemberRegCount + pendingShareConvCount + pendingKycCount;
+    const totalPendingApprovals = pendingPaymentCount + pendingMemberRegCount + pendingShareConvCount;
 
   // ── Nav items ────────────────────────────────────────────────────────────────
   const navItems: { id: TabId; label: string; icon: React.ReactNode; badge?: string | number }[] = [
@@ -1486,6 +1487,7 @@ export default function AdminPortal() {
     { id: 'reports', label: 'Reports', icon: <BarChart3 className="w-4 h-4" /> },
     { id: 'ai', label: 'AI Advisor', icon: <Sparkles className="w-4 h-4" /> },
     { id: 'approvals', label: 'Approvals', icon: <CheckCircle2 className="w-4 h-4" />, badge: totalPendingApprovals || undefined },
+    { id: 'data', label: 'All Data', icon: <Pencil className="w-4 h-4" /> },
     { id: 'chat', label: 'Chat', icon: <MessageSquare className="w-4 h-4" />, badge: chatUnread || undefined },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
   ];
@@ -1911,7 +1913,7 @@ export default function AdminPortal() {
                   ))}
                   <div>
                     <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Member Category</label>
-                    <OtherSelect value={newMemberCategory} onChange={setNewMemberCategory} options={['Founding Member', 'Diaspora (United Kingdom)', 'Diaspora (Canada)', 'Diaspora (UAE)', 'Diaspora (USA)', 'Local Member', 'Staff Member']} placeholder="Type the member type" className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-emerald-500" />
+                    <OtherSelect value={newMemberCategory} onChange={setNewMemberCategory} options={MEMBER_TYPES} placeholder="Type the member type" className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-emerald-500" />
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Sign-in Password *</label>
@@ -2092,8 +2094,9 @@ export default function AdminPortal() {
                       <option value="shares">Buying Shares (UGX {shareParValue.toLocaleString()}/sh)</option>
                       <option value="welfare">Welfare / Emergency Fund</option>
                       <option value="project">Farm Expansion Project</option>
-                      <option value="other">Other Special Deposit</option>
+                      <option value="other">Other</option>
                     </select>
+                    {savingsDepositPurpose === 'other' && <input required maxLength={80} value={savingsDepositOther} onChange={e => setSavingsDepositOther(e.target.value)} placeholder="Type it here" className="mt-2 w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2.5 text-slate-900 dark:text-white text-xs" />}
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Amount (UGX) *</label>
@@ -3076,7 +3079,7 @@ export default function AdminPortal() {
                 <div>
                   <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">New Member Registrations (Dual-Approval)</h3>
                   <p className="text-xs text-slate-400">
-                    Dual-control authorization: Secretariat recommends after reviewing KYC intake, Admin provides final binding approval to activate portal access.
+                    Dual-control authorization: Secretariat recommends, Admin provides final binding approval to activate portal access.
                   </p>
                 </div>
 
@@ -3124,8 +3127,6 @@ export default function AdminPortal() {
                                 <span><span className="text-slate-400">Phone:</span> {app.phone}</span>
                                 <span><span className="text-slate-400">Chapter:</span> {app.chapter}</span>
                               </div>
-
-                              <ApplicationKycSummary app={app} />
                               {app.reason && (
                                 <p className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950 p-2 rounded-xl border border-slate-100 dark:border-slate-800">
                                   <span className="font-semibold text-slate-700 dark:text-slate-300">Motivation:</span> {app.reason}
@@ -3210,16 +3211,6 @@ export default function AdminPortal() {
                   actorName={`${session?.fullName || 'Administrator'} (Admin)`}
                   onNotify={notify}
                   guard={(desc, fn) => checkPermission(['ADMIN'], desc, fn)}
-                />
-              </div>
-
-              {/* SECTION 2b: Member KYC Verification */}
-              <div className="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
-                <KycReviewPanel
-                  reviewerName={session?.fullName || 'Administrator'}
-                  reviewerRole="Admin"
-                  onNotify={notify}
-                  guard={(desc, fn) => checkPermission(['ADMIN', 'SECRETARY'], desc, fn)}
                 />
               </div>
 
@@ -3460,6 +3451,7 @@ export default function AdminPortal() {
           )}
 
           {/* ── CHAT & MESSAGING ────────────────────────────────────────── */}
+          {activeTab === 'data' && <AdminDataPanel onNotify={notify} />}
           {activeTab === 'chat' && <ChatPanel />}
 
         </main>
@@ -4225,7 +4217,7 @@ export default function AdminPortal() {
                     </div>
                     <div>
                       <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">Category</label>
-                      <OtherSelect value={editMemberForm.category} onChange={v => setEditMemberForm(prev => ({ ...prev, category: v }))} options={['Founding Member', 'Diaspora (United Kingdom)', 'Diaspora (Canada)', 'Diaspora (UAE)', 'Diaspora (USA)', 'Local Member', 'Staff Member']} placeholder="Type the member type" className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-slate-900 dark:text-white focus:outline-none focus:border-blue-500" />
+                      <OtherSelect value={editMemberForm.category} onChange={v => setEditMemberForm(prev => ({ ...prev, category: v }))} options={MEMBER_TYPES} placeholder="Type the member type" className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-slate-900 dark:text-white focus:outline-none focus:border-blue-500" />
                     </div>
                     <div>
                       <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">Status</label>

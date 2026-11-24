@@ -3,15 +3,13 @@ import { useNavigate, useParams, useLocation, Link } from 'react-router-dom';
 import { api } from '../services/api';
 import { supabase } from '../services/supabase';
 import PasswordInput from '../components/PasswordInput';
-import { compressImage } from '../components/kyc/MemberKycPanel';
-import { ArrowLeft, Camera, CheckCircle2, Mail, Clock } from 'lucide-react';
+import OtherSelect from '../components/OtherSelect';
+import { MEMBER_TYPES } from '../services/saccoFarmStore';
+import { ArrowLeft, CheckCircle2, Mail, Clock } from 'lucide-react';
 
-// One step per page: /signup/details → id → kin → photos → password → verify → done
+// One step per page: /signup/details → password → verify → done
 const STEPS = [
   { slug: 'details',  title: 'About you',         sub: 'Your basic details.' },
-  { slug: 'id',       title: 'Your ID',           sub: 'As shown on your document.' },
-  { slug: 'kin',      title: 'Next of kin',       sub: 'Someone we can contact.' },
-  { slug: 'photos',   title: 'Photos',            sub: 'Clear, well-lit pictures.' },
   { slug: 'password', title: 'Create a password', sub: 'At least 10 characters, with letters and numbers.' },
 ];
 
@@ -28,10 +26,7 @@ export default function SignUp() {
   const steps = complete ? STEPS.filter(s => s.slug !== 'password') : STEPS;
 
   const [f, setF] = useState({
-    fullName: complete?.fullName || '', email: complete?.email || '', phone: '', dob: '', gender: '', chapter: 'UK Diaspora Chapter', photoUrl: '',
-    idType: 'National ID', idNumber: '', nationality: 'Ugandan', residence: '', address: '', occupation: '', sourceOfFunds: '',
-    nokName: '', nokRel: '', nokPhone: '',
-    idFront: '', idBack: '', selfie: '', consent: false,
+    fullName: complete?.fullName || '', email: complete?.email || '', phone: '', dob: '', gender: '', chapter: 'UK Diaspora Chapter', memberType: MEMBER_TYPES[1],
     password: '', confirm: '',
   });
   const set = (k) => (e) => setF(p => ({ ...p, [k]: e?.target ? (e.target.type === 'checkbox' ? e.target.checked : e.target.value) : e }));
@@ -53,25 +48,11 @@ export default function SignUp() {
     if ((step === 'verify' || step === 'done') && !f.email) navigate('/signup/details', { replace: true });
   }, [step]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const pick = (k) => async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setError('');
-    try { const url = await compressImage(file); setF(p => ({ ...p, [k]: url })); } catch (err) { setError(err.message || 'Could not use that image.'); }
-  };
-
   const problem = (slug) => {
     if (slug === 'details') {
-      if (!f.fullName.trim() || !f.email.trim() || !f.phone.trim() || !f.dob || !f.gender) return 'Fill in every field.';
+      if (!f.fullName.trim() || !f.email.trim() || !f.phone.trim() || !f.dob || !f.gender || !f.chapter.trim() || !f.memberType.trim()) return 'Fill in every field.';
       if (!/^\S+@\S+\.\S+$/.test(f.email.trim())) return 'Enter a valid email address.';
       if (!((Date.now() - new Date(f.dob).getTime()) / (365.25 * 86400000) >= 18)) return 'Members must be 18 or older.';
-    }
-    if (slug === 'id' && [f.idNumber, f.nationality, f.residence, f.address, f.occupation, f.sourceOfFunds].some(v => !v.trim())) return 'Fill in every field.';
-    if (slug === 'kin' && [f.nokName, f.nokRel, f.nokPhone].some(v => !v.trim())) return 'Fill in every field.';
-    if (slug === 'photos') {
-      if (!f.idFront) return 'Add the front of your ID.';
-      if (!f.selfie) return 'Add a selfie holding your ID.';
-      if (!f.consent) return 'Tick the box to confirm.';
     }
     if (slug === 'password') {
       if (f.password.length < 10 || !/[A-Za-z]/.test(f.password) || !/[0-9]/.test(f.password)) return 'Use at least 10 characters, with letters and numbers.';
@@ -81,14 +62,7 @@ export default function SignUp() {
   };
 
   const application = () => ({
-    fullName: f.fullName.trim(), email: f.email.trim().toLowerCase(), phone: f.phone.trim(), dob: f.dob, gender: f.gender, chapter: f.chapter,
-    photoUrl: f.photoUrl || f.selfie,
-    kyc: {
-      idType: f.idType, idNumber: f.idNumber.trim(), dateOfBirth: f.dob, nationality: f.nationality.trim(), countryOfResidence: f.residence.trim(),
-      address: f.address.trim(), occupation: f.occupation.trim(), sourceOfFunds: f.sourceOfFunds.trim(),
-      nextOfKinName: f.nokName.trim(), nextOfKinRelationship: f.nokRel.trim(), nextOfKinPhone: f.nokPhone.trim(),
-      idFrontImage: f.idFront, idBackImage: f.idBack || undefined, selfieImage: f.selfie,
-    },
+    fullName: f.fullName.trim(), email: f.email.trim().toLowerCase(), phone: f.phone.trim(), dob: f.dob, gender: f.gender, chapter: f.chapter.trim(), memberType: f.memberType.trim(),
   });
 
   const next = async (e) => {
@@ -150,16 +124,6 @@ export default function SignUp() {
       </select>
     </div>
   );
-  const photo = (label, k, optional) => (
-    <label className="block cursor-pointer">
-      <span className={labelCls}>{label}{optional ? ' (optional)' : ''}</span>
-      <div className="h-36 rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center overflow-hidden hover:border-emerald-500 transition">
-        {f[k] ? <img src={f[k]} alt={label} className="h-full w-full object-cover" /> : <Camera className="w-7 h-7 text-slate-400" />}
-      </div>
-      <input type="file" accept="image/*" className="hidden" onChange={pick(k)} />
-    </label>
-  );
-
   const total = steps.length;
   const progress = step === 'verify' || step === 'done' ? 100 : Math.round(((index + 1) / total) * 100);
   const btn = 'w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white font-extrabold text-sm transition disabled:opacity-60';
@@ -196,43 +160,14 @@ export default function SignUp() {
                   {field('Phone', 'phone', { type: 'tel', autoComplete: 'tel' })}
                   {field('Date of birth', 'dob', { type: 'date' })}
                   {select('Gender', 'gender', ['Select', 'Female', 'Male'])}
-                  <div className="sm:col-span-2">
-                    {select('Chapter', 'chapter', ['UK Diaspora Chapter', 'USA Diaspora Chapter', 'Europe Diaspora Chapter', 'Middle East Diaspora Chapter', 'Uganda (Home) Chapter', 'Other'])}
+                  <div>
+                    <label className={labelCls}>Member type</label>
+                    <OtherSelect value={f.memberType} onChange={set('memberType')} options={MEMBER_TYPES.filter(t => t !== 'Staff Member')} placeholder="Type your member type" className={inputCls} />
                   </div>
-                </div>
-              )}
-
-              {step === 'id' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {select('ID type', 'idType', ['National ID', 'Passport', 'Driving Permit'])}
-                  {field('ID number', 'idNumber')}
-                  {field('Nationality', 'nationality')}
-                  {field('Country you live in', 'residence')}
-                  {field('Home address', 'address', { wide: true, autoComplete: 'street-address' })}
-                  {field('Occupation', 'occupation')}
-                  {field('Source of funds', 'sourceOfFunds', { placeholder: 'e.g. salary, business' })}
-                </div>
-              )}
-
-              {step === 'kin' && (
-                <div className="grid grid-cols-1 gap-4">
-                  {field('Name', 'nokName')}
-                  {field('Relationship', 'nokRel', { placeholder: 'e.g. sister' })}
-                  {field('Phone', 'nokPhone', { type: 'tel' })}
-                </div>
-              )}
-
-              {step === 'photos' && (
-                <div className="space-y-4">
-                  <div className="grid grid-cols-2 gap-4">
-                    {photo('ID front', 'idFront')}
-                    {photo('ID back', 'idBack', true)}
+                  <div>
+                    <label className={labelCls}>Chapter</label>
+                    <OtherSelect value={f.chapter} onChange={set('chapter')} options={['UK Diaspora Chapter', 'USA Diaspora Chapter', 'Europe Diaspora Chapter', 'Middle East Diaspora Chapter', 'Uganda (Home) Chapter']} placeholder="Type your chapter" className={inputCls} />
                   </div>
-                  {photo('Selfie holding your ID', 'selfie')}
-                  <label className="flex items-start gap-3 text-sm text-slate-600 dark:text-slate-300 cursor-pointer pt-2">
-                    <input type="checkbox" checked={f.consent} onChange={set('consent')} className="mt-1 w-4 h-4 accent-emerald-600" />
-                    <span>My details are true and may be checked.</span>
-                  </label>
                 </div>
               )}
 
@@ -263,12 +198,12 @@ export default function SignUp() {
             <div className="pt-6 pb-6">
               <Mail className="w-10 h-10 text-emerald-600 mb-4" />
               <h1 className="text-3xl font-black tracking-tight">Check your email</h1>
-              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">We sent a 6-digit code to <strong className="text-slate-700 dark:text-slate-200">{f.email}</strong>.</p>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">We sent a code to <strong className="text-slate-700 dark:text-slate-200">{f.email}</strong>. Type it here, or tap the link in the email.</p>
             </div>
             <div className="flex-1">
-              <input type="text" inputMode="numeric" maxLength={6} required autoFocus autoComplete="one-time-code" placeholder="000000"
+              <input type="text" inputMode="numeric" maxLength={10} required autoFocus autoComplete="one-time-code" placeholder="Code"
                 value={code} onChange={(e) => setCode(e.target.value.replace(/[^0-9]/g, ''))}
-                className="w-full text-center font-mono text-3xl font-bold tracking-[10px] py-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+                className="w-full text-center font-mono text-3xl font-bold tracking-[6px] py-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-500" />
               <div className="flex justify-between text-sm mt-4">
                 <button type="button" onClick={resend} className="font-bold text-emerald-600 dark:text-emerald-400">Send a new code</button>
                 <button type="button" onClick={() => navigate('/signup/done')} className="text-slate-500">I used the link</button>
@@ -276,7 +211,7 @@ export default function SignUp() {
               {note && <p className="mt-4 text-sm font-semibold text-emerald-600">{note}</p>}
             </div>
             {error && <p className="mt-5 text-sm font-semibold text-rose-600 dark:text-rose-400">{error}</p>}
-            <div className="pt-6"><button type="submit" disabled={busy || code.length !== 6} className={btn}>{busy ? 'Checking…' : 'Confirm'}</button></div>
+            <div className="pt-6"><button type="submit" disabled={busy || code.length < 6} className={btn}>{busy ? 'Checking…' : 'Confirm'}</button></div>
           </form>
         )}
 
@@ -289,7 +224,7 @@ export default function SignUp() {
               <h1 className="text-3xl font-black tracking-tight">Application sent</h1>
               {appId && <p className="text-sm font-mono text-slate-500 mt-2">{appId}</p>}
               <div className="mt-8 w-full max-w-sm space-y-2 text-left">
-                {[['Details and KYC', true], ['Secretary review', false], ['Admin approval', false]].map(([label, done]) => (
+                {[['Details', true], ['Secretary review', false], ['Admin approval', false]].map(([label, done]) => (
                   <div key={label} className="flex items-center gap-3 p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm">
                     {done ? <CheckCircle2 className="w-5 h-5 text-emerald-600" /> : <Clock className="w-5 h-5 text-amber-500" />}
                     <span className="font-semibold">{label}</span>

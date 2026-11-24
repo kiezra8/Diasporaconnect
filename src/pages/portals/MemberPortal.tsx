@@ -16,7 +16,6 @@ import {
   MonthKey,
   getMemberPhoto
 } from '../../services/saccoFarmStore';
-import MemberKycPanel from '../../components/kyc/MemberKycPanel';
 import {
   LayoutDashboard,
   Search,
@@ -75,13 +74,12 @@ export default function MemberPortal() {
   };
 
   // UI state
-  const [activeTab, setActiveTab] = useState<'overview' | 'shares' | 'statement' | 'deposit' | 'withdraw' | 'kyc' | 'planning' | 'chat' | 'settings'>(() => {
+  const [activeTab, setActiveTab] = useState<'overview' | 'shares' | 'statement' | 'deposit' | 'withdraw' | 'planning' | 'chat' | 'settings'>(() => {
     try {
       const p = new URLSearchParams(window.location.search).get('tab');
       if (p === 'planning') return 'planning';
       if (p === 'chat') return 'chat';
       if (p === 'settings') return 'settings';
-      if (p === 'kyc') return 'kyc';
     } catch {}
     return 'overview';
   });
@@ -99,9 +97,6 @@ export default function MemberPortal() {
   const [convertShareCount, setConvertShareCount] = useState(1);
   const [shareConversionRequests, setShareConversionRequests] = useState<ShareConversionRequest[]>([]);
   const [paymentRequests, setPaymentRequests] = useState<MemberPaymentRequest[]>([]);
-  const [kycStatus, setKycStatus] = useState<string>('NOT_SUBMITTED');
-  // set in Supabase only (profiles.kyc_exempt); the app cannot change it
-  const kycExempt = getSession()?.kycExempt === true;
 
   // Edit Profile Form State
   const [editName, setEditName] = useState('');
@@ -233,10 +228,6 @@ export default function MemberPortal() {
     } catch {}
     return '';
   };
-
-  useEffect(() => {
-    setKycStatus(kycExempt ? 'EXEMPT' : SaccoFarmStore.getKycStatus(currentMember.memberId));
-  }, [currentMember.memberId, members, transactions, paymentRequests]);
 
   const memberPhoto = (session as any)?.photoUrl || getRegisteredPhoto() || currentMember.avatar || getMemberPhoto(currentMember.name);
 
@@ -526,12 +517,6 @@ export default function MemberPortal() {
       alert('Please enter a valid withdrawal amount.');
       return;
     }
-    if (!kycExempt && SaccoFarmStore.getKycStatus(currentMember.memberId) !== 'VERIFIED') {
-      alert('Please complete "Verify My Identity (KYC)" before requesting a withdrawal.');
-      setShowWithdrawModal(false);
-      setActiveTab('kyc');
-      return;
-    }
     const res = SaccoFarmStore.submitPaymentRequest({
       memberId: currentMember.memberId,
       kind: 'WITHDRAWAL',
@@ -730,23 +715,6 @@ export default function MemberPortal() {
             >
               <ArrowUpRight className="w-4 h-4 shrink-0 text-rose-600" />
               <span>Withdrawal Request</span>
-            </button>
-
-            <button
-              onClick={() => { setActiveTab('kyc'); setSidebarOpen(false); }}
-              className={`w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
-                activeTab === 'kyc'
-                  ? 'bg-emerald-600 text-white shadow-md font-bold'
-                  : isDark ? 'text-slate-300 hover:text-white hover:bg-slate-800/60' : 'text-slate-900 font-bold hover:text-emerald-700 hover:bg-slate-100'
-              }`}
-            >
-              <span className="flex items-center gap-3">
-                <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-500" />
-                <span>Verify Identity (KYC)</span>
-              </span>
-              <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold ${kycStatus === 'VERIFIED' || kycStatus === 'EXEMPT' ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300' : kycStatus === 'PENDING' ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300' : 'bg-rose-500/20 text-rose-600 dark:text-rose-300'}`}>
-                {kycStatus === 'EXEMPT' || kycStatus === 'VERIFIED' ? 'VERIFIED' : kycStatus === 'PENDING' ? 'REVIEW' : kycStatus === 'REJECTED' ? 'REDO' : 'TO DO'}
-              </span>
             </button>
 
             <button
@@ -1645,16 +1613,6 @@ export default function MemberPortal() {
               </div>
             </div>
           )}
-
-          {/* VIEW: KYC SELF-VERIFICATION */}
-          {activeTab === 'kyc' && (kycExempt ? (
-            <div className="rounded-2xl p-5 border-2 border-emerald-500/40 bg-emerald-500/10">
-              <p className="text-base font-extrabold text-slate-900 dark:text-white">✓ Verified</p>
-              <p className="text-sm text-slate-600 dark:text-slate-300 mt-1">Your identity is already verified.</p>
-            </div>
-          ) : (
-            <MemberKycPanel member={currentMember} onNotify={notify} />
-          ))}
 
           {/* My deposit / withdrawal requests and where they are in the approval chain */}
           {(activeTab === 'deposit' || activeTab === 'withdraw') && (

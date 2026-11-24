@@ -180,11 +180,6 @@ export function generateLocalReport(s: SaccoSnapshot): AdvisorReport {
     let score = 100;
     const f: string[] = [];
     f.push(`${s.members.active} of ${s.members.total} members are active (${s.members.pending} pending, ${s.members.suspended} suspended).`);
-    f.push(`KYC: ${s.members.kycVerified} verified, ${s.members.kycPending} awaiting review, ${s.members.kycMissing} not yet submitted.`);
-    const kycCover = pct(s.members.kycVerified, s.members.total);
-    score -= (100 - kycCover) * 0.4;
-    if (s.members.kycMissing > 0) recs.push({ priority: kycCover < 50 ? 'High' : 'Medium', area: 'Compliance', action: `Ask the ${s.members.kycMissing} member(s) without KYC to complete "Verify My Identity" in the Member Portal, and hold withdrawals/loans until they do.`, why: `Only ${kycCover.toFixed(0)}% of members are KYC-verified; unverified accounts are a regulatory and fraud risk.` });
-    if (s.members.kycPending > 0) recs.push({ priority: 'Medium', area: 'Compliance', action: `Review the ${s.members.kycPending} pending KYC submission(s) in Approvals.`, why: 'Members are waiting on verification to transact.' });
     if (s.members.noContributionThisMonth > 0) {
       score -= pct(s.members.noContributionThisMonth, s.members.active || 1) * 0.3;
       f.push(`${s.members.noContributionThisMonth} active member(s) have not saved this month${s.members.noContributionNames.length ? `: ${s.members.noContributionNames.join(', ')}` : ''}.`);

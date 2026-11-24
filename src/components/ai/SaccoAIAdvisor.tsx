@@ -161,7 +161,7 @@ export default function SaccoAIAdvisor() {
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
         <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">Ask the advisor</h4>
         <div className="space-y-2 max-h-80 overflow-y-auto">
-          {chat.length === 0 && <p className="text-xs text-slate-500">Ask about loans, savings, milk production, costs, KYC or anything else in the SACCO data.</p>}
+          {chat.length === 0 && <p className="text-xs text-slate-500">Ask about loans, savings, milk production, costs or anything else in the SACCO data.</p>}
           {chat.map((m, i) => (
             <div key={i} className={`p-3 rounded-xl text-xs whitespace-pre-wrap ${m.from === 'admin' ? 'bg-emerald-600 text-white ml-10' : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 mr-10'}`}>
               {m.text}

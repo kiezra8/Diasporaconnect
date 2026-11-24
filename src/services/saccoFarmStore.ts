@@ -248,7 +248,6 @@ export const TASK_CATALOG: TaskDefinition[] = [
   { id: 'record_expenses', area: 'SACCO', label: 'Record expenses', description: 'Post SACCO and farm expenditure', defaultRoles: ['ACCOUNTANT'] },
   { id: 'post_journals', area: 'SACCO', label: 'Post journal entries', description: 'Debit / credit adjustments', defaultRoles: ['ACCOUNTANT'] },
   { id: 'loan_processing', area: 'SACCO', label: 'Process loans & repayments', description: 'Approve loans and record repayments', defaultRoles: ['ACCOUNTANT', 'ADMIN'] },
-  { id: 'kyc_review', area: 'SACCO', label: 'Review member KYC', description: 'Verify or reject identity documents', defaultRoles: ['SECRETARY', 'ADMIN'] },
   { id: 'member_registration', area: 'SACCO', label: 'Register members', description: 'Capture new member applications', defaultRoles: ['SECRETARY'] },
   { id: 'month_end_close', area: 'SACCO', label: 'Month-end close', description: 'Close a month so its figures can no longer change', defaultRoles: ['ACCOUNTANT'] },
   { id: 'dividends', area: 'SACCO', label: 'Declare & pay dividends', description: 'Compute and pay annual dividends', defaultRoles: ['ADMIN'] },
@@ -546,7 +545,8 @@ export const STORAGE_KEYS = {
   SMS_SETTINGS: 'dc_sms_settings_v1',
   SMS_LOG: 'dc_sms_log_v1',
   SHARE_PAR: 'dc_share_par_value',
-  CHAT: 'dc_chat_messages'
+  CHAT: 'dc_chat_messages',
+  LAST_MEMBER_NO: 'dc_last_member_no'
 };
 
 const DEFAULT_STAFF: StaffUser[] = [];
@@ -559,6 +559,9 @@ const DEFAULT_SMS_SETTINGS: SmsSettings = {
 
 // Who is acting right now (set by each portal on load) — stamped on audit entries
 let currentActor: Actor = { name: 'System', role: 'SYSTEM' };
+
+/** The last choice in every list is "Other", where the type is typed in. */
+export const MEMBER_TYPES = ['Founding Member', 'Diaspora (United Kingdom)', 'Diaspora (Canada)', 'Diaspora (UAE)', 'Diaspora (USA)', 'Local Member', 'Staff Member'];
 
 // ── Every action needs a reason ──────────────────────────────────────────────
 /** Thrown when the person cancels the reason box: the action does not happen. */
@@ -732,7 +735,7 @@ export const SaccoFarmStore = {
 
   addMember: (member: Omit<SaccoMember, 'id' | 'total' | 'savings' | 'sharesValue' | 'withdrawable'>): SaccoMember => {
     const members = SaccoFarmStore.getMembers();
-    const memberId = SaccoFarmStore.nextMemberId();
+    const memberId = /^DC-\d+$/.test(member.memberId || '') ? member.memberId : SaccoFarmStore.nextMemberId();
     const months = [member.jan, member.feb, member.mar, member.apr, member.may, member.jun, member.jul, member.aug, member.sep, member.oct, member.nov, member.dec];
     const total = months.reduce((acc, m) => acc + (Number(m) || 0), 0);
     const adminFee = Number(member.adminFee) || 50000;
@@ -759,7 +762,9 @@ export const SaccoFarmStore = {
   /** Next member number in sequence: DC-001, DC-002 … (never reuses a number). */
   nextMemberId: (): string => {
     const nums = SaccoFarmStore.getMembers().map(m => parseInt(String(m.memberId || m.id).replace(/\D/g, ''), 10)).filter(n => Number.isFinite(n));
-    const next = (nums.length ? Math.max(...nums) : 0) + 1;
+    // the database remembers the highest number ever given, so a deleted member's number is not reused
+    nums.push(Number(getStored<number>(STORAGE_KEYS.LAST_MEMBER_NO, 0)) || 0);
+    const next = Math.max(...nums) + 1;
     return `DC-${String(next).padStart(3, '0')}`;
   },
 
@@ -773,11 +778,11 @@ export const SaccoFarmStore = {
       memberId: '',
       name: app.fullName,
       phone: app.phone,
-      category: app.chapter ? `Diaspora (${app.chapter})` : 'Ordinary Member',
+      category: app.memberType || (app.chapter ? `Diaspora (${app.chapter})` : 'Ordinary Member'),
       shares: 0,
       adminFee: 50000,
       email: app.email,
-      nin: kyc.idNumber || `CM${Math.floor(10000000 + Math.random() * 90000000)}Z`,
+      nin: kyc.idNumber || '',
       joinDate: new Date().toISOString().split('T')[0],
       status: 'ACTIVE',
       avatar: app.photoUrl || undefined,

@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import ApplicationKycSummary from '../../components/kyc/ApplicationKycSummary';
 import { useNavigate, Link } from 'react-router-dom';
 import { getSession, clearSession, api } from '../../services/api';
 import AccessDenied from '../../components/AccessDenied';
@@ -9,8 +8,7 @@ import ExchangeRates from '../../components/ExchangeRates';
 import OtherSelect from '../../components/OtherSelect';
 import GiveLogin from '../../components/members/MemberLogin';
 import PortalBottomNav from '../../components/PortalBottomNav';
-import { SaccoFarmStore, SaccoMember, requireReason, holdReason } from '../../services/saccoFarmStore';
-import KycReviewPanel from '../../components/kyc/KycReviewPanel';
+import { SaccoFarmStore, SaccoMember, MEMBER_TYPES, requireReason, holdReason } from '../../services/saccoFarmStore';
 import MyTasksCard from '../../components/settings/MyTasksCard';
 import {
   MessageSquare,
@@ -34,7 +32,7 @@ import {
   Moon,
 } from 'lucide-react';
 
-type TabId = 'register' | 'applications' | 'directory' | 'kyc' | 'requests' | 'notices' | 'chat' | 'settings';
+type TabId = 'register' | 'applications' | 'directory' | 'requests' | 'notices' | 'chat' | 'settings';
 
 export interface PendingMemberApplication {
   id: string;
@@ -92,6 +90,7 @@ export default function SecretaryPortal() {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
+  const [memberType, setMemberType] = useState(MEMBER_TYPES[0]);
   const [country, setCountry] = useState('United Kingdom');
   const [chapter, setChapter] = useState('London Chapter');
   const [ninOrPassport, setNinOrPassport] = useState('');
@@ -215,7 +214,9 @@ export default function SecretaryPortal() {
     const reason = requireReason(`Register ${fullName}`);
     setRegisterError('');
     setRegistering(true);
+    let memberId = '';
     try {
+      memberId = await api.reserveMemberNo();
       await api.createMemberLogin(email, loginPassword, fullName, phone);
     } catch (err: any) {
       setRegisterError(err?.message || 'Could not create the login.');
@@ -226,12 +227,12 @@ export default function SecretaryPortal() {
 
     holdReason(reason);
     SaccoFarmStore.addMember({
-      memberId: '',
+      memberId,
       name: fullName,
       phone,
       email: email.toLowerCase().trim(),
       nin: ninOrPassport,
-      category: `Diaspora (${country.trim()})`,
+      category: memberType.trim() || `Diaspora (${country.trim()})`,
       joinDate: new Date().toISOString().split('T')[0],
       status: 'ACTIVE',
       jan: 0, feb: 0, mar: 0, apr: 0, may: 0, jun: 0,
@@ -260,7 +261,6 @@ export default function SecretaryPortal() {
     { id: 'register', label: 'Register Member', icon: <UserPlus className="w-4 h-4" /> },
     { id: 'applications', label: 'Pending Approvals', icon: <CheckCircle2 className="w-4 h-4" />, badge: pendingSecretaryCount || undefined },
     { id: 'directory', label: 'Member Directory', icon: <Users className="w-4 h-4" />, badge: members.length },
-    { id: 'kyc', label: 'KYC Management', icon: <UserCheck className="w-4 h-4" />, badge: members.filter(m => m.status === 'PENDING').length },
     { id: 'requests', label: 'Request Status', icon: <Clock className="w-4 h-4" />, badge: requestStatuses.filter(r => r.status !== 'APPROVED').length },
     { id: 'chat', label: 'Chat', icon: <MessageSquare className="w-4 h-4" />, badge: chatUnread || undefined },
     { id: 'notices', label: 'Notices & Records', icon: <Bell className="w-4 h-4" />, badge: notices.filter(n => n.priority === 'HIGH').length },
@@ -381,7 +381,7 @@ export default function SecretaryPortal() {
             </button>
             <div>
               <h2 className={`text-base sm:text-lg font-extrabold ${isDark ? 'text-white' : 'text-slate-900'}`}>Secretariat & Member Records</h2>
-              <p className={`text-xs ${isDark ? 'text-slate-500 dark:text-slate-400' : 'text-slate-500'}`}>Member Registration, KYC Management & Operational Records</p>
+              <p className={`text-xs ${isDark ? 'text-slate-500 dark:text-slate-400' : 'text-slate-500'}`}>Member Registration, Member Records & Operational Records</p>
             </div>
           </div>
           <div className="flex items-center gap-3">
@@ -450,6 +450,10 @@ export default function SecretaryPortal() {
                         />
                       </div>
                     ))}
+                    <div>
+                      <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">Member Type *</label>
+                      <OtherSelect value={memberType} onChange={setMemberType} options={MEMBER_TYPES} placeholder="Type the member type" className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500" />
+                    </div>
                     <div>
                       <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">Country of Residence *</label>
                       <OtherSelect value={country} onChange={setCountry} options={['United Kingdom', 'Canada', 'UAE (Dubai)', 'USA', 'Australia', 'Germany', 'Sweden', 'Uganda (Kampala)']} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500" />
@@ -522,7 +526,7 @@ Password: ${createdLogin.password}`).then(() => notify('Copied.')).catch(() => {
               <div>
                 <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">Member Application Approvals</h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Dual-authorization gate: Review applicant KYC credentials and issue Secretariat recommendation. Final activation requires Admin authorization.
+                  Dual-authorization gate: Review the applicant and issue Secretariat recommendation. Final activation requires Admin authorization.
                 </p>
               </div>
 
@@ -570,8 +574,6 @@ Password: ${createdLogin.password}`).then(() => notify('Copied.')).catch(() => {
                             <div><span className="text-slate-400">Phone:</span> {app.phone}</div>
                             <div><span className="text-slate-400">Chapter:</span> {app.chapter}</div>
                           </div>
-
-                          <ApplicationKycSummary app={app} />
                           {app.reason && (
                             <p className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950 p-2.5 rounded-xl border border-slate-100 dark:border-slate-800/80">
                               <span className="font-semibold text-slate-700 dark:text-slate-300">Reason / Interest:</span> {app.reason}
@@ -704,71 +706,6 @@ Password: ${createdLogin.password}`).then(() => notify('Copied.')).catch(() => {
                   {filteredMembers.length === 0 && (
                     <p className="text-slate-500 text-xs text-center py-6">No members match your search.</p>
                   )}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* ── TAB: KYC MANAGEMENT ────────────────────────────────────── */}
-          {activeTab === 'kyc' && (
-            <div className="space-y-6">
-              <div>
-                <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">KYC Document Management</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">Track identity verification and document submission status</p>
-              </div>
-
-              <KycReviewPanel reviewerName={session?.fullName || 'Secretary'} reviewerRole="Secretary" onNotify={notify} />
-
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                {[
-                  { label: 'Total Members', value: members.length, color: 'text-white' },
-                  { label: 'Fully Verified', value: members.filter(m => m.status === 'ACTIVE').length, color: 'text-emerald-700 dark:text-emerald-400' },
-                  { label: 'Pending KYC', value: members.filter(m => m.status === 'PENDING').length, color: 'text-blue-700 dark:text-blue-400' },
-                  { label: 'Suspended', value: members.filter(m => m.status === 'SUSPENDED').length, color: 'text-rose-400' },
-                ].map((k, i) => (
-                  <div key={i} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4">
-                    <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold">{k.label}</span>
-                    <div className={`text-2xl font-extrabold font-mono mt-1 ${k.color}`}>{k.value}</div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
-                <div className="p-4 border-b border-slate-200 dark:border-slate-800">
-                  <h4 className="text-sm font-bold text-slate-900 dark:text-white">KYC Status Register</h4>
-                </div>
-                <div className="divide-y divide-slate-100 dark:divide-slate-800/40">
-                  {members.map(m => (
-                    <div key={m.id} className="p-4 flex items-center justify-between gap-4">
-                      <div className="flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-xl bg-emerald-600/20 text-emerald-700 dark:text-emerald-400 font-bold text-xs flex items-center justify-center border border-emerald-500/30 shrink-0">
-                          {m.name.slice(0, 2).toUpperCase()}
-                        </div>
-                        <div>
-                          <button onClick={() => { setSelectedMember(m); setShowMemberModal(true); }} className="text-xs font-bold text-slate-900 dark:text-white hover:text-emerald-600 dark:hover:text-emerald-700 dark:text-emerald-400 underline-offset-2 hover:underline cursor-pointer text-left">{m.name}</button>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400">{m.memberId} • {m.category}</p>
-                          <p className="text-[10px] text-slate-500">NIN: {m.nin || 'Not submitted'}</p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className={`px-2 py-1 rounded-full text-[10px] font-bold ${
-                          m.status === 'ACTIVE' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400' :
-                          m.status === 'PENDING' ? 'bg-blue-500/15 text-blue-700 dark:text-blue-400' :
-                          'bg-rose-500/15 text-rose-400'
-                        }`}>
-                          {m.status === 'ACTIVE' ? 'Verified' : m.status === 'PENDING' ? 'Pending Docs' : 'Suspended'}
-                        </span>
-                        {m.status === 'PENDING' && (
-                          <button
-                            onClick={() => notify(`Reminder sent to ${m.name} for KYC document submission.`)}
-                            className="px-2 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 text-blue-700 dark:text-blue-300 text-[10px] font-bold border border-blue-500/20"
-                          >
-                            Send Reminder
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
                 </div>
               </div>
             </div>

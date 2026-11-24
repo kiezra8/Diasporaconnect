@@ -67,12 +67,36 @@ export interface MembershipApplication {
   gender: string;
   chapter: string;
   photoUrl?: string;
-  kyc: {
+  memberType?: string;
+  kyc?: {
     idType: string; idNumber: string; dateOfBirth: string; nationality: string; countryOfResidence: string;
     address: string; occupation: string; sourceOfFunds: string;
     nextOfKinName: string; nextOfKinRelationship: string; nextOfKinPhone: string;
     idFrontImage: string; idBackImage?: string; selfieImage: string;
   };
+}
+
+/** Why a code email could not be sent, in plain words. */
+export function emailProblem(error: { message: string; code?: string; status?: number }): string {
+  const m = `${error.code || ''} ${error.message || ''}`;
+  if (/not.?authorized/i.test(m)) return 'The SACCO email is not set up yet, so a code cannot be sent to this address. Please tell the Admin.';
+  if (/error sending|smtp|mail server/i.test(m)) return 'The email could not be sent. Please tell the Admin.';
+  if (/email.*rate|over_email_send/i.test(m) && !/seconds/i.test(m)) return 'Too many emails were sent in the last hour. Try again later.';
+  if (/seconds|rate|too many/i.test(m)) return 'Please wait a minute before asking for another code.';
+  return error.message || 'The email could not be sent.';
+}
+
+/** Checks the code from the email (spaces are ignored). */
+async function checkEmailCode(email: string, code: string, types: Array<'signup' | 'recovery' | 'email'>) {
+  const token = (code || '').replace(/\D/g, '');
+  let last: any = null;
+  for (const type of types) {
+    const { error } = await supabase.auth.verifyOtp({ email: email.toLowerCase().trim(), token, type });
+    if (!error) return;
+    last = error;
+    if (!/expired|invalid/i.test(error.message)) break;
+  }
+  throw new Error(/expired|invalid/i.test(last.message) ? 'That code is wrong or has expired. Use the newest email, or ask for a new code.' : last.message);
 }
 
 export const api = {
@@ -138,8 +162,8 @@ export const api = {
       const { data: app } = await supabase.from('member_applications').select('id,data,status')
         .eq('user_id', userId).order('seq', { ascending: false }).limit(1).maybeSingle();
       if (!app) {
-        // signed in but never finished the application + KYC: stay signed in so they can finish it
-        throw new AuthFlowError('NO_APPLICATION', 'Finish your membership application and KYC to continue.', { userId, email: profile.email, fullName: profile.full_name });
+        // signed in but never finished the application: stay signed in so they can finish it
+        throw new AuthFlowError('NO_APPLICATION', 'Finish your membership application to continue.', { userId, email: profile.email, fullName: profile.full_name });
       }
       await supabase.auth.signOut();
       if (app.status === 'REJECTED') throw new AuthFlowError('APPLICATION_REJECTED', 'Your membership application was not approved. Please contact the Secretariat.', { application: app.data });
@@ -161,8 +185,7 @@ export const api = {
   },
 
   /**
-   * Member sign-up. The application (personal details + full KYC) is saved together with the
-   * account; the database refuses it if any KYC item is missing.
+   * Member sign-up. The application is saved together with the account.
    */
   async signUpMember(app: MembershipApplication, password: string): Promise<{ applicationId: string; needsEmailConfirmation: boolean }> {
     const email = app.email.toLowerCase().trim();
@@ -171,7 +194,7 @@ export const api = {
       password,
       options: { captchaToken: await captchaToken(), data: { full_name: app.fullName, phone: app.phone }, emailRedirectTo: `${window.location.origin}/signin` },
     });
-    if (error) throw new Error(/registered|exists/i.test(error.message) ? 'An account with this email already exists. Sign in instead.' : error.message);
+    if (error) throw new Error(/registered|exists/i.test(error.message) ? 'An account with this email already exists. Sign in instead.' : emailProblem(error));
     if (!data.user || (data.user.identities && data.user.identities.length === 0)) {
       throw new Error('An account with this email already exists. Sign in instead.');
     }
@@ -198,7 +221,7 @@ export const api = {
     const { data, error } = await temp.auth.signUp({
       email: e, password, options: { captchaToken: await captchaToken(), data: { full_name: fullName, phone, staff_code: code } },
     });
-    if (error) throw new Error(/registered|exists/i.test(error.message) ? `${e} already has a login.` : error.message);
+    if (error) throw new Error(/registered|exists/i.test(error.message) ? `${e} already has a login.` : emailProblem(error));
     if (!data.user || (data.user.identities && data.user.identities.length === 0)) throw new Error(`${e} already has a login.`);
     const { error: actErr } = await supabase.rpc('staff_activate_member_login', { p_email: e, p_code: code });
     if (actErr) throw new Error(actErr.message);
@@ -208,6 +231,13 @@ export const api = {
     const { data, error } = await supabase.rpc('submit_membership_application', { p_user_id: userId, p_application: app });
     if (error) throw new Error(error.message);
     return data as string;
+  },
+
+  /** The next member number, reserved in the database so two people never get the same one. */
+  async reserveMemberNo(): Promise<string> {
+    const { data, error } = await supabase.rpc('reserve_member_no');
+    if (error) throw new Error(error.code === 'PGRST202' ? 'Run the latest supabase/schema.sql in Supabase first.' : error.message);
+    return String(data);
   },
 
   /** Staff, first sign-in: create an authenticator-app factor and return its QR code. */
@@ -263,14 +293,12 @@ export const api = {
     const clean = (email || '').toLowerCase().trim();
     if (!/^\S+@\S+\.\S+$/.test(clean)) throw new Error('Enter a valid email address.');
     const { error } = await supabase.auth.resetPasswordForEmail(clean, { redirectTo: `${window.location.origin}/reset-password`, captchaToken: await captchaToken() });
-    if (error && /rate|seconds|too many/i.test(error.message)) throw new Error('Please wait a minute before asking for another code.');
-    if (error && !/not found|no user/i.test(error.message)) throw new Error(error.message);
+    if (error && !/not found|no user/i.test(error.message)) throw new Error(emailProblem(error));
   },
 
   /** Checks the 6-digit reset code; returns true when the account also needs its two-step code. */
   async verifyResetCode(email: string, code: string): Promise<boolean> {
-    const { error } = await supabase.auth.verifyOtp({ email: email.toLowerCase().trim(), token: code.trim(), type: 'recovery' });
-    if (error) throw new Error(/expired|invalid/i.test(error.message) ? 'That code is wrong or has expired. Ask for a new one.' : error.message);
+    await checkEmailCode(email, code, ['recovery', 'email']);
     return api.needsMfaStepUp();
   },
 
@@ -298,14 +326,13 @@ export const api = {
   },
 
   async confirmEmail(email: string, code: string) {
-    const { error } = await supabase.auth.verifyOtp({ email: email.toLowerCase().trim(), token: code.trim(), type: 'signup' });
-    if (error) throw new Error(/expired|invalid/i.test(error.message) ? 'That code is wrong or has expired. Request a new one.' : error.message);
+    await checkEmailCode(email, code, ['signup', 'email']);
     await supabase.auth.signOut();
   },
 
   async resendConfirmation(email: string) {
     const { error } = await supabase.auth.resend({ type: 'signup', email: email.toLowerCase().trim(), options: { captchaToken: await captchaToken() } });
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(emailProblem(error));
   },
 
   async querySupportAssistant(query: string, memberId?: string) {

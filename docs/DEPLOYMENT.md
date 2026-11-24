@@ -1,7 +1,7 @@
 # Deploying Diaspora Connect: Supabase + Contabo VPS
 
 ```
- Browser (portal) ──▶ Supabase Auth  (sign-in, sign-up with KYC)
+ Browser (portal) ──▶ Supabase Auth  (sign-in, sign-up)
         │        ──▶ Supabase Postgres + Realtime  (every SACCO & farm record, access rules, instant updates)
         │
         └──HTTPS──▶ Caddy on the VPS ──▶ NestJS API (Docker)
@@ -50,7 +50,7 @@
    3. On the website, sign out and sign in again. It asks you to set up two-step login (QR code) and then
       opens the Admin portal.
 
-   If sign-in still sends you to the sign-up/KYC pages, the role isn't ADMIN yet: run the block again and
+   If sign-in still sends you to the sign-up pages, the role isn't ADMIN yet: run the block again and
    read its message.
 5. **The app starts empty.** There is no sample data. Add members (Members → Add member, or approved sign-ups),
    cattle, milk records and so on in the portal. If sample records reached the database earlier, run
@@ -64,10 +64,9 @@
    email and password shown. They can change it any time with **Forgot password?**.
    **Existing members** (another way): create a login with the member's email (**Add user**, or **Invite user** so they
    choose their own password). It is linked to their member record automatically by email.
-8. **New members** use **Sign Up** on the website. They cannot finish without completing KYC (ID, address,
-   occupation, source of funds, next of kin, ID photo and a selfie holding the ID). The database itself refuses an
-   application with missing KYC. The application goes to the Secretary and the Admin. Once both approve, the
-   member gets the next member number (DC-001, DC-002 …), their KYC is recorded as verified, and they can sign in.
+8. **New members** use **Sign Up** on the website: their details, a password, then the code sent to their email.
+   The application goes to the Secretary and the Admin. Once both approve, the member gets the next member
+   number (DC-001, DC-002 …) and can sign in.
 9. **Backups:** **Database → Backups**: confirm daily backups. Point-in-time recovery is recommended for
    financial data.
 10. **SSL enforcement:** under **Database → Settings → SSL Configuration**, turn on **Enforce SSL on incoming

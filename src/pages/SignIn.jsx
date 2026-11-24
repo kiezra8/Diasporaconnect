@@ -1,9 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, AuthFlowError } from '../services/api';
 import { supabase } from '../services/supabase';
 import PasswordInput from '../components/PasswordInput';
 import { Sun, Moon, CheckCircle2, Clock, ShieldCheck } from 'lucide-react';
+
+// read before Supabase clears it: opened from the link in the confirmation email
+const OPENED = typeof window === 'undefined' ? '' : `${window.location.pathname}${window.location.hash}`;
+let linkHandled = false;
 
 export default function SignIn() {
   const navigate = useNavigate();
@@ -25,6 +29,16 @@ export default function SignIn() {
   const [errorMessage, setErrorMessage] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [activeRegApp, setActiveRegApp] = useState(null);
+
+  useEffect(() => {
+    if (linkHandled || !OPENED.startsWith('/signin#')) return;
+    linkHandled = true;
+    if (/error/.test(OPENED)) setErrorMessage('That link has expired or was already used. Sign in, or ask for a new code.');
+    else if (/type=signup/.test(OPENED)) {
+      setSuccessMessage('Email confirmed. Sign in with your password.');
+      supabase.auth.getSession().then(() => supabase.auth.signOut());
+    }
+  }, []);
 
   const isDark = themeMode === 'dark';
   const inputStyle = { backgroundColor: isDark ? '#020617' : '#f8fafc', borderColor: isDark ? '#334155' : '#cbd5e1', color: isDark ? '#ffffff' : '#0f172a' };
@@ -245,7 +259,7 @@ export default function SignIn() {
               <h3 className="text-sm font-extrabold" style={{ color: isDark ? '#ffffff' : '#0f172a' }}>Confirm Email</h3>
               <p className="text-xs text-slate-500">Enter the 6-digit code sent to <strong>{email}</strong>, or open the link in that email.</p>
             </div>
-            <input type="text" inputMode="numeric" maxLength={6} required autoComplete="one-time-code" placeholder="000000"
+            <input type="text" inputMode="numeric" maxLength={10} required autoComplete="one-time-code" placeholder="Code"
               value={verificationCode} onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, ''))}
               className="w-full text-center font-mono text-xl font-bold tracking-[6px] py-3 rounded-xl border focus:outline-none focus:ring-2 focus:ring-emerald-500"
               style={{ backgroundColor: isDark ? '#020617' : '#f8fafc', borderColor: isDark ? '#334155' : '#cbd5e1', color: isDark ? '#34d399' : '#059669' }} />
@@ -271,7 +285,7 @@ export default function SignIn() {
               </span>
               <h2 className="text-lg font-black text-slate-900 dark:text-white mt-2">Awaiting Official Review</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                Your application and KYC are with the <strong>Secretary</strong> and <strong>Admin</strong>. Once both approve, sign in with your email and password.
+                Your application is with the <strong>Secretary</strong> and <strong>Admin</strong>. Once both approve, sign in with your email and password.
               </p>
             </div>
 
@@ -285,7 +299,7 @@ export default function SignIn() {
             <div className="space-y-2 text-left">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Approval steps:</span>
               {[
-                { label: '1. Email, Identity & KYC Submitted', done: true, who: '' , doneText: 'Complete', waitText: '' },
+                { label: '1. Application Submitted', done: true, who: '' , doneText: 'Complete', waitText: '' },
                 { label: '2. Secretary Vetting', done: !!activeRegApp?.secretaryApproved, who: 'Secretary', doneText: 'Approved', waitText: 'Under Review' },
                 { label: '3. Admin Final Authorization', done: !!activeRegApp?.adminApproved, who: 'System Admin', doneText: 'Authorized', waitText: 'Awaiting Authorization' },
               ].map(s => (

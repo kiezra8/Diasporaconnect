@@ -7,7 +7,7 @@ import { ArrowLeft, KeyRound, Mail, ShieldCheck, CheckCircle2 } from 'lucide-rea
 
 // Forgot password: email → code → (staff: authenticator code) → new password → done
 const inputCls = 'w-full px-4 py-3.5 rounded-2xl text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500';
-const codeCls = 'w-full text-center font-mono text-3xl font-bold tracking-[10px] py-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-500';
+const codeCls = 'w-full text-center font-mono text-3xl font-bold tracking-[6px] py-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-500';
 const btn = 'w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white font-extrabold text-sm transition disabled:opacity-60';
 
 export default function ResetPassword() {
@@ -54,7 +54,7 @@ export default function ResetPassword() {
 
   const page = {
     email: { icon: KeyRound, title: 'Forgot password', sub: 'We will email you a code.' },
-    code:  { icon: Mail, title: 'Check your email', sub: <>Enter the 6-digit code sent to <strong className="text-slate-700 dark:text-slate-200">{email}</strong>.</> },
+    code:  { icon: Mail, title: 'Check your email', sub: <>Type the code, or tap the link, sent to <strong className="text-slate-700 dark:text-slate-200">{email}</strong>.</> },
     mfa:   { icon: ShieldCheck, title: 'Two-step login', sub: 'Enter the code from your authenticator app.' },
     new:   { icon: KeyRound, title: 'New password', sub: 'At least 10 characters, with letters and numbers.' },
     done:  { icon: CheckCircle2, title: 'Password changed', sub: 'Sign in with your new password.' },
@@ -84,7 +84,7 @@ export default function ResetPassword() {
             )}
             {step === 'code' && (
               <>
-                <input type="text" inputMode="numeric" maxLength={6} required autoFocus autoComplete="one-time-code" placeholder="000000"
+                <input type="text" inputMode="numeric" maxLength={10} required autoFocus autoComplete="one-time-code" placeholder="Code"
                   value={code} onChange={(e) => setCode(e.target.value.replace(/[^0-9]/g, ''))} className={codeCls} />
                 <div className="flex justify-between text-sm">
                   <button type="button" onClick={resend} className="font-bold text-emerald-600 dark:text-emerald-400">Send a new code</button>
@@ -108,7 +108,7 @@ export default function ResetPassword() {
 
           {error && <p className="mt-5 text-sm font-semibold text-rose-600 dark:text-rose-400">{error}</p>}
           <div className="pt-6">
-            <button type="submit" disabled={busy || ((step === 'code' && code.length !== 6) || (step === 'mfa' && mfaCode.length !== 6))} className={btn}>
+            <button type="submit" disabled={busy || ((step === 'code' && code.length < 6) || (step === 'mfa' && mfaCode.length !== 6))} className={btn}>
               {busy ? 'Please wait…' : { email: 'Send code', code: 'Continue', mfa: 'Continue', new: 'Save password', done: 'Sign in' }[step]}
             </button>
           </div>
