@@ -8,6 +8,7 @@ import OtherSelect from '../../components/OtherSelect';
 import GiveLogin, { PasswordField, LoginReady } from '../../components/members/MemberLogin';
 import { database } from '../../services/database';
 import MoneyEdit from '../../components/members/MoneyEdit';
+import MemberHistory from '../../components/members/MemberHistory';
 import ReasonHistory from '../../components/ReasonHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import { applyTheme, getTheme } from '../../services/theme';
@@ -1369,6 +1370,7 @@ export default function AdminPortal() {
     });
 
     SaccoFarmStore.addTransaction({
+      memberId: target.memberId,
       date: today,
       category: 'Loan Facility Disbursement',
       description: `Loan disbursement to ${target.name} for ${loanPurposeInput}`,
@@ -4007,45 +4009,7 @@ export default function AdminPortal() {
                 </div>
               </div>
 
-              {/* Transaction History */}
-              <div>
-                <h4 className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-3">Transaction History</h4>
-                <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead className="bg-slate-100 dark:bg-slate-800/50">
-                      <tr><th className="dark:text-slate-300 uppercase text-[11px] py-2 px-3 w-10">#</th>
-                        {['Date', 'Reference', 'Type', 'Description', 'Amount'].map(h => (
-                          <th key={h} className="text-left text-slate-800 dark:text-slate-300 font-bold uppercase text-[11px] py-2 px-3">{h}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/40">
-                      {transactions.filter(t => (t.category && t.category.includes(selectedMember.name)) || (t.description && t.description.includes(selectedMember.name)) || (t.category && t.category.includes(selectedMember.memberId))).length > 0
-                        ? transactions.filter(t => (t.category && t.category.includes(selectedMember.name)) || (t.description && t.description.includes(selectedMember.name)) || (t.category && t.category.includes(selectedMember.memberId))).slice(0, 30).map((t, i) => (
-                          <tr key={i} className="hover:bg-slate-100 dark:hover:bg-slate-900"><td className="py-2 px-3 text-slate-400 dark:text-slate-500 font-mono text-[11px]">{i + 1}</td>
-                            <td className="py-2 px-3 text-slate-700 dark:text-slate-300 font-mono">{t.date}</td>
-                            <td className="py-2 px-3 text-slate-500 font-mono">{t.reference || '—'}</td>
-                            <td className="py-2 px-3">
-                              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
-                                t.type === 'Income' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400' : 'bg-rose-500/15 text-rose-500'
-                              }`}>{t.type === 'Income' ? 'DEPOSIT' : 'WITHDRAWAL'}</span>
-                            </td>
-                            <td className="py-2 px-3 text-slate-700 dark:text-slate-300 font-semibold">{t.description || t.category}</td>
-                            <td className={`py-2 px-3 font-mono font-bold ${t.type === 'Income' ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-500'}`}>
-                              {t.type === 'Income' ? '+' : '-'}UGX {(t.amount || 0).toLocaleString()}
-                            </td>
-                          </tr>
-                        ))
-                        : (
-                          <tr>
-                            <td colSpan={6} className="py-4 text-center text-slate-400 font-bold">No transactions found for this member.</td>
-                          </tr>
-                        )
-                      }
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+              <MemberHistory key={`history-${selectedMember.memberId}`} memberId={selectedMember.memberId} />
 
               <MoneyEdit key={`money-${selectedMember.memberId}`} member={selectedMember} onNotify={notify} />
               <ReasonHistory key={selectedMember.memberId} memberId={selectedMember.memberId} ids={[selectedMember.id]} />

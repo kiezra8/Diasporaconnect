@@ -3,6 +3,7 @@
  */
 import { captchaToken } from './captcha';
 import { forgetLock, rememberForLock } from './lock';
+import { forgetOffline, openOffline, prepareOffline, sealForOffline } from './offlineLogin';
 import { supabase, accessToken, SUPABASE_URL, SUPABASE_ANON_KEY } from './supabase';
 
 export const API_BASE_URL = import.meta.env.VITE_API_URL || 'https://api.diasporaconnectt.com';
@@ -19,6 +20,9 @@ export interface UserSession {
   backend?: boolean;
   /** set in Supabase only (profiles.kyc_exempt): this person does not go through KYC */
   kycExempt?: boolean;
+  /** signed in without internet: the database has not checked this sign-in yet */
+  offline?: boolean;
+  offlineSince?: number;
 }
 
 const SESSION_KEY = 'dc_user_session';
@@ -37,7 +41,16 @@ export function setSession(session: UserSession) {
   window.dispatchEvent(new Event('dc_auth_change'));
 }
 
-export function clearSession() {
+const noInternet = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+// only in memory, so that work done without internet can be sent when it is back
+let offlineSignIn: { email: string; password: string } | null = null;
+
+export function clearSession(closed = false) {
+  const s = getSession();
+  offlineSignIn = null;
+  if (s && closed) forgetOffline({ uid: s.id });
+  else if (s) { try { sealForOffline(s, noInternet()); } catch { /* not kept */ } }
+  if (noInternet()) Object.keys(localStorage).filter(k => /^sb-.*-auth-token$/.test(k)).forEach(k => localStorage.removeItem(k));
   localStorage.removeItem(SESSION_KEY);
   forgetLock();
   supabase.auth.signOut().catch(() => {});
@@ -115,6 +128,7 @@ export const api = {
       throw new Error('Please enter your password.');
     }
 
+    if (noInternet()) return api.offlineLogin(cleanEmail, cleanPass);
     // Supabase Auth
     const { data, error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password: cleanPass, options: { captchaToken: await captchaToken() } });
     if (error) {
@@ -122,11 +136,33 @@ export const api = {
         throw new AuthFlowError('EMAIL_NOT_CONFIRMED', 'Confirm your email first: enter the code we sent you, or open the link in the email.', { email: cleanEmail });
       }
       if (/invalid login credentials/i.test(error.message)) throw new Error('Incorrect email or password.');
-      if (/fetch|network/i.test(error.message)) throw new Error('Cannot reach the SACCO server. Check your internet connection.');
+      if (/fetch|network/i.test(error.message)) return api.offlineLogin(cleanEmail, cleanPass); // Wi-Fi without internet
       throw new Error(error.message);
     }
     await rememberForLock(cleanPass);
+    await prepareOffline(cleanEmail, cleanPass);
     return api.completeSignIn(data.user!.id, data.session!.access_token);
+  },
+
+  /** Without internet: this device's own copy, opened with the person's password. */
+  async offlineLogin(email: string, password: string): Promise<{ session: UserSession; redirectTo: string }> {
+    const session = await openOffline(email, password);
+    await rememberForLock(password);
+    offlineSignIn = session.offline ? { email, password } : null;
+    setSession(session);
+    return { session, redirectTo: REDIRECT_BY_ROLE[session.role] || '/member' };
+  },
+
+  /** The internet is back after an offline sign-in: sign in for real. False = the person must do it. */
+  async finishOfflineSignIn(): Promise<boolean> {
+    if (!offlineSignIn) return false;
+    const { email, password } = offlineSignIn;
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password, options: { captchaToken: await captchaToken() } });
+    if (error) {
+      if (/fetch|network/i.test(error.message)) return true; // still no internet: try again later
+      return false;
+    }
+    try { await api.completeSignIn(data.user!.id, data.session!.access_token); offlineSignIn = null; return true; } catch { return false; }
   },
 
   /** Opens Google; the person comes back to /signin. Only their email is used, never Google's version of their name. */
@@ -164,6 +200,7 @@ export const api = {
       if (again.data) profile = again.data;
     }
     if (!profile.active) {
+      await forgetOffline({ uid: userId });
       await supabase.auth.signOut();
       throw new Error('This account has been deactivated. Contact the SACCO office.');
     }
@@ -364,6 +401,8 @@ export const api = {
     if (password.length < 10 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) throw new Error('Use at least 10 characters, with letters and numbers.');
     const { error } = await supabase.auth.updateUser({ password });
     if (error) throw new Error(/same|different/i.test(error.message) ? 'Choose a password you have not used before.' : error.message);
+    const { data: me } = await supabase.auth.getSession();
+    if (me.session?.user?.email) await forgetOffline({ email: me.session.user.email });
     await supabase.auth.signOut();
   },
 

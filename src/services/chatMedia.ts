@@ -1,5 +1,6 @@
 // Chat photos and voice notes: kept in the private Supabase Storage bucket "chat".
 import { supabase } from './supabase';
+import { keepBlob, localUrl } from './mediaStore';
 import { compressImage } from '../components/kyc/MemberKycPanel';
 
 const BUCKET = 'chat';
@@ -9,6 +10,7 @@ async function upload(memberId: string, scope: 'chat' | 'order', blob: Blob, typ
   const path = `${memberId}/${scope}/${crypto.randomUUID()}.${ext}`;
   const { error } = await supabase.storage.from(BUCKET).upload(path, blob, { contentType: type, upsert: false });
   if (error) throw new Error(/bucket not found/i.test(error.message) ? 'Run the latest supabase/schema.sql in Supabase first.' : 'Could not send it. Check your internet and try again.');
+  await keepBlob(path, blob);
   return path;
 }
 
@@ -25,13 +27,5 @@ export function uploadVoice(memberId: string, scope: 'chat' | 'order', blob: Blo
   return upload(memberId, scope, blob, type, ext);
 }
 
-const cache = new Map<string, { url: string; until: number }>();
-/** A private link that works for one hour. */
-export async function mediaUrl(path: string): Promise<string> {
-  const hit = cache.get(path);
-  if (hit && hit.until > Date.now()) return hit.url;
-  const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(path, 3600);
-  if (error || !data) throw new Error('Not available');
-  cache.set(path, { url: data.signedUrl, until: Date.now() + 50 * 60000 });
-  return data.signedUrl;
-}
+/** Opens from this device; downloaded the first time. */
+export const mediaUrl = localUrl;

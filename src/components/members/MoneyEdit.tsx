@@ -9,7 +9,7 @@ export default function MoneyEdit({ member, onNotify }: { member: SaccoMember; o
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const now: any = SaccoFarmStore.getMembers().find(m => m.memberId === member.memberId) || member;
-  const fields: [string, string][] = [...MONTH_KEYS.map(k => [k, k.charAt(0).toUpperCase() + k.slice(1)] as [string, string]), ['shares', 'Shares'], ['adminFee', 'Admin fee']];
+  const fields: [string, string][] = [['broughtForward', 'Brought forward'], ...MONTH_KEYS.map(k => [k, k.charAt(0).toUpperCase() + k.slice(1)] as [string, string]), ['shares', 'Shares'], ['adminFee', 'Admin fee']];
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -33,6 +33,7 @@ export default function MoneyEdit({ member, onNotify }: { member: SaccoMember; o
   };
 
   if (!open) return <button type="button" onClick={() => { setForm({}); setError(''); setOpen(true); }} className="px-4 py-2 rounded-xl border border-blue-500/40 text-blue-600 dark:text-blue-400 font-bold text-xs hover:bg-blue-500/10">Change money and shares</button>;
+  const gap = SaccoFarmStore.memberHistoryTotal(member.memberId) - Number(now.total || 0);
   return (
     <form onSubmit={save} className="rounded-2xl border border-slate-200 dark:border-slate-800 p-3 space-y-3 text-xs text-left">
       <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-64 overflow-y-auto">
@@ -44,6 +45,7 @@ export default function MoneyEdit({ member, onNotify }: { member: SaccoMember; o
           </label>
         ))}
       </div>
+      {gap !== 0 && <p className="font-semibold text-amber-600">The ledger shows UGX {Math.abs(gap).toLocaleString()} {gap > 0 ? 'more' : 'less'} than these savings.</p>}
       {error && <p className="font-semibold text-rose-600">{error}</p>}
       <div className="flex justify-end gap-2">
         <button type="button" onClick={() => setOpen(false)} className="px-3 py-1.5 font-bold text-slate-500">Cancel</button>

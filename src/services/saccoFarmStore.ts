@@ -25,6 +25,7 @@ export interface SaccoMember {
   oct: number;
   nov: number;
   dec: number;
+  broughtForward?: number; // what the member had before
   total: number;
   adminFee: number;
   savings: number;
@@ -129,6 +130,8 @@ export interface PettyCashTransaction {
   reference: string;
   isBanked: boolean;
   bankedDate?: string;
+  month?: MonthKey;      // member savings: the month it is for
+  shareCount?: number;   // shares bought or changed
   // Explicit double-entry accounts (optional — derived from type/source/category when absent)
   debitAccount?: string;
   creditAccount?: string;
@@ -739,7 +742,7 @@ export const SaccoFarmStore = {
     const members = SaccoFarmStore.getMembers();
     const memberId = /^DC-\d+$/.test(member.memberId || '') ? member.memberId : SaccoFarmStore.nextMemberId();
     const months = [member.jan, member.feb, member.mar, member.apr, member.may, member.jun, member.jul, member.aug, member.sep, member.oct, member.nov, member.dec];
-    const total = months.reduce((acc, m) => acc + (Number(m) || 0), 0);
+    const total = months.reduce((acc, m) => acc + (Number(m) || 0), Number(member.broughtForward) || 0);
     const adminFee = Number(member.adminFee) || 50000;
     const savings = Math.max(0, total - adminFee);
     const shares = Number(member.shares) || 0;
@@ -821,7 +824,7 @@ export const SaccoFarmStore = {
     const existing = members[idx];
     const merged = { ...existing, ...updates };
     const months = [merged.jan, merged.feb, merged.mar, merged.apr, merged.may, merged.jun, merged.jul, merged.aug, merged.sep, merged.oct, merged.nov, merged.dec];
-    merged.total = months.reduce((acc, m) => acc + (Number(m) || 0), 0);
+    merged.total = months.reduce((acc, m) => acc + (Number(m) || 0), Number(merged.broughtForward) || 0);
     merged.adminFee = Number(merged.adminFee) || 50000;
     merged.savings = Math.max(0, merged.total - merged.adminFee);
     merged.shares = Number(merged.shares) || 0;
@@ -878,7 +881,7 @@ export const SaccoFarmStore = {
     m.shares = (Number(m.shares) || 0) + shareCount;
     m.sharesValue = m.shares * sharePrice;
     const months = [m.jan, m.feb, m.mar, m.apr, m.may, m.jun, m.jul, m.aug, m.sep, m.oct, m.nov, m.dec];
-    m.total = months.reduce((acc, val) => acc + (Number(val) || 0), 0);
+    m.total = months.reduce((acc, val) => acc + (Number(val) || 0), Number(m.broughtForward) || 0);
     m.savings = Math.max(0, m.total - (Number(m.adminFee) || 50000));
     m.withdrawable = Math.round(m.savings * 0.9);
 
@@ -979,16 +982,18 @@ export const SaccoFarmStore = {
     const who = `${m.name} (${m.memberId})`;
     let category: string;
     let description: string;
+    let count: number | undefined;
+    let month: MonthKey | undefined;
 
     if (args.purpose === 'shares' && !(par > 0)) return { success: false, msg: 'The share price has not been set yet. The Admin sets it in Settings.' };
     if (args.purpose === 'shares') {
-      const count = args.shareCount && args.shareCount > 0 ? args.shareCount : Math.floor(amount / par);
+      count = args.shareCount && args.shareCount > 0 ? args.shareCount : Math.floor(amount / par);
       if (count < 1) return { success: false, msg: `Amount is below the price of one share (UGX ${par.toLocaleString()})` };
       SaccoFarmStore.updateMember(m.id, { shares: (Number(m.shares) || 0) + count });
       category = `Share Capital Purchase: ${who}`;
       description = `Purchased ${count} share(s) @ UGX ${par.toLocaleString()} via ${method}. Ref: ${ref}. ${args.notes || ''}`.trim();
     } else if (args.purpose === 'savings') {
-      const month = args.month || MONTH_KEYS[new Date().getMonth()];
+      month = args.month || MONTH_KEYS[new Date().getMonth()];
       SaccoFarmStore.updateMember(m.id, { [month]: (Number(m[month]) || 0) + amount } as Partial<SaccoMember>);
       category = `Member Savings: ${who}`;
       description = `Monthly savings for ${month.toUpperCase()} via ${method}. Ref: ${ref}. ${args.notes || ''}`.trim();
@@ -1004,6 +1009,8 @@ export const SaccoFarmStore = {
       type: 'Income',
       source: isBank ? 'Bank' : 'Petty Cash',
       category,
+      month,
+      shareCount: count,
       amount,
       description,
       reference: ref,
@@ -1443,7 +1450,13 @@ export const SaccoFarmStore = {
       SaccoFarmStore.updateMember(m.id, { [month]: (Number(m[month]) || 0) + r.amount } as Partial<SaccoMember>);
       SaccoFarmStore.queueSms('dividend_paid', r.memberId, `Diaspora Connect: your ${d.year} dividend of UGX ${r.amount.toLocaleString()} has been credited to your savings.`);
     });
-    SaccoFarmStore.addTransaction({ date: todayISO(), type: 'Journal', source: 'Bank', debitAccount: '2200 — Dividends Payable', creditAccount: '3010 — Member Savings', category: `Dividend paid ${d.year}`, amount: d.rows.reduce((s, r) => s + r.amount, 0), description: `${d.year} dividend credited to ${d.rows.filter(r => r.amount > 0).length} members' savings`, reference: `${d.id}-PAY`, isBanked: true });
+    // one entry per member, so each member sees theirs
+    const entries = d.rows.filter(r => r.amount > 0 && SaccoFarmStore.getMembers().some(m => m.memberId === r.memberId)).map(r => ({
+      id: `TX-${d.id}-${r.memberId}`, memberId: r.memberId, date: todayISO(), type: 'Journal' as const, source: 'Bank' as const, month,
+      debitAccount: '2200 — Dividends Payable', creditAccount: '3010 — Member Savings', category: `Dividend paid ${d.year}: ${r.memberName} (${r.memberId})`,
+      amount: r.amount, description: `${d.year} dividend added to savings`, reference: `${d.id}-PAY-${r.memberId}`, isBanked: true, recordedBy: currentActor.name,
+    }));
+    SaccoFarmStore.saveTransactions([...entries, ...SaccoFarmStore.getTransactions()]);
     d.status = 'PAID';
     d.paidAt = new Date().toISOString();
     d.paidBy = currentActor.name;
@@ -1538,6 +1551,27 @@ export const SaccoFarmStore = {
   // Petty Cash & Transactions
   getTransactions: (): PettyCashTransaction[] => getStored<PettyCashTransaction[]>(STORAGE_KEYS.TRANSACTIONS, DEFAULT_TRANSACTIONS),
   saveTransactions: (txs: PettyCashTransaction[]) => setStored(STORAGE_KEYS.TRANSACTIONS, txs),
+
+  /** A member's own history, the same list for the member and for staff. */
+  getMemberHistory: (memberId: string): PettyCashTransaction[] => {
+    const ofMember = (t: PettyCashTransaction) => (t.memberId || /DC-[0-9]+/.exec(`${t.description || ''} ${t.reference || ''} ${t.category || ''}`)?.[0]) === memberId;
+    return SaccoFarmStore.getTransactions().filter(ofMember).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  },
+  /** + money or shares to the member, - from the member, 0 neither (savings turned into shares, a loan). */
+  memberSign: (t: PettyCashTransaction): number => {
+    if (t.type === 'Income') return 1;
+    if (t.type === 'Expense') return /loan/i.test(t.category || '') ? 0 : -1;
+    const own = (a?: string) => /^30[12]0/.test(a || '');
+    return (own(t.creditAccount) ? 1 : 0) - (own(t.debitAccount) ? 1 : 0);
+  },
+  /** Savings paid in according to the history; should equal the member's total. */
+  memberHistoryTotal: (memberId: string): number => SaccoFarmStore.getMemberHistory(memberId).reduce((s, t) => {
+    const c = t.category || '';
+    if (/^Member Savings: /.test(c) && t.type === 'Income') return s + t.amount;
+    if (/^Member Savings Withdrawal: /.test(c)) return s - t.amount;
+    if (t.type !== 'Journal' || /^Admin fee/.test(c)) return s;
+    return s + (/^3010/.test(t.creditAccount || '') ? t.amount : 0) - (/^3010/.test(t.debitAccount || '') ? t.amount : 0);
+  }, 0),
 
   addTransaction: (tx: Omit<PettyCashTransaction, 'id'>): PettyCashTransaction => {
     const list = SaccoFarmStore.getTransactions();

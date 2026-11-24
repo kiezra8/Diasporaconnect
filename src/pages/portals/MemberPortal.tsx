@@ -5,6 +5,7 @@ import { applyTheme, getTheme } from '../../services/theme';
 import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
 import TwoStepCard from '../../components/settings/TwoStepCard';
 import ExchangeRates from '../../components/ExchangeRates';
+import MemberHistory, { HistoryRow } from '../../components/members/MemberHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import Planning from '../Planning';
 import {
@@ -384,7 +385,7 @@ export default function MemberPortal() {
       return;
     }
     const idx = selectedMonthStatement.monthIndex;
-    let opening = 0;
+    let opening = Number(currentMember.broughtForward) || 0;
     for (let i = 0; i < idx; i++) {
       const k = MONTH_KEYS[i];
       opening += Number((currentMember as any)[k]) || 0;
@@ -1148,57 +1149,27 @@ export default function MemberPortal() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 font-mono">
-                      <tr><td />
-                        <td className="p-3 text-emerald-700 dark:text-emerald-400 font-bold">ALLOT-2024-001</td>
-                        <td className="p-3 text-slate-900 dark:text-slate-200 font-sans font-bold">{currentMember.joinDate}</td>
-                        <td className="p-3 text-slate-800 dark:text-slate-200 font-sans font-semibold">Initial Share Allotment</td>
-                        <td className="p-3 text-right font-black text-slate-900 dark:text-white">
-                          {Math.max(1, currentMember.shares - shareConversionRequests.filter(r => r.memberId === currentMember.memberId && r.status === 'APPROVED').reduce((s, r) => s + r.shareCount, 0))}
-                        </td>
-                        <td className="p-3 text-right text-slate-800 dark:text-slate-300 font-bold">UGX {sharePar.toLocaleString()}</td>
-                        <td className="p-3 text-right font-black text-emerald-700 dark:text-emerald-400">
-                          UGX {(Math.max(1, currentMember.shares - shareConversionRequests.filter(r => r.memberId === currentMember.memberId && r.status === 'APPROVED').reduce((s, r) => s + r.shareCount, 0)) * sharePar).toLocaleString()}
-                        </td>
-                        <td className="p-3 text-center font-sans">
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-400 text-[10px] font-bold">
-                            Active
-                          </span>
-                        </td>
-                      </tr>
-                      {shareConversionRequests.filter(r => r.memberId === currentMember.memberId && r.status === 'APPROVED').map((req, __n) => (
-                        <tr key={req.id}><td className="p-3 text-slate-400 dark:text-slate-500 font-mono text-[11px]">{__n + 1}</td>
-                          <td className="p-3 text-emerald-700 dark:text-emerald-400 font-bold">{req.id}</td>
-                          <td className="p-3 text-slate-900 dark:text-slate-200 font-sans font-bold">{req.date}</td>
-                          <td className="p-3 text-slate-800 dark:text-slate-200 font-sans font-semibold">Savings Conversion ({req.shareCount} Shares)</td>
-                          <td className="p-3 text-right font-black text-slate-900 dark:text-white">{req.shareCount}</td>
-                          <td className="p-3 text-right text-slate-800 dark:text-slate-300 font-bold">UGX {sharePar.toLocaleString()}</td>
-                          <td className="p-3 text-right font-black text-emerald-700 dark:text-emerald-400">
-                            UGX {req.amount.toLocaleString()}
-                          </td>
-                          <td className="p-3 text-center font-sans">
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-400 text-[10px] font-bold">
-                              Approved
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                      {transactions.filter(tx => tx.category?.includes('Share Capital Purchase') && (tx.category?.includes(currentMember.name) || tx.description?.includes(currentMember.memberId))).map(tx => (
-                        <tr key={tx.id}><td />
-                          <td className="p-3 text-emerald-700 dark:text-emerald-400 font-bold">{tx.reference || tx.id}</td>
-                          <td className="p-3 text-slate-900 dark:text-slate-200 font-sans font-bold">{tx.date}</td>
-                          <td className="p-3 text-slate-800 dark:text-slate-200 font-sans font-semibold">Direct Deposit Purchase</td>
-                          <td className="p-3 text-right font-black text-slate-900 dark:text-white">{Math.floor(tx.amount / (sharePar || 1))}</td>
-                          <td className="p-3 text-right text-slate-800 dark:text-slate-300 font-bold">UGX {sharePar.toLocaleString()}</td>
-                          <td className="p-3 text-right font-black text-emerald-700 dark:text-emerald-400">
-                            UGX {tx.amount.toLocaleString()}
-                          </td>
-                          <td className="p-3 text-center font-sans">
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-400 text-[10px] font-bold">
-                              Completed
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
+                      {(() => {
+                        const rows = SaccoFarmStore.getMemberHistory(currentMember.memberId).map(tx => {
+                          const c = tx.category || '';
+                          const text = /^Share Capital Purchase/.test(c) ? /Purchased (\d+) share/ : /^Share Conversion/.test(c) ? /to (\d+) share/ : null;
+                          return { tx, count: Number(tx.shareCount ?? (text?.exec(tx.description || '')?.[1] || 0)) };
+                        }).filter(r => r.count !== 0);
+                        if (!rows.length) return <tr><td /><td colSpan={7} className="p-3 font-sans text-slate-500">No shares yet.</td></tr>;
+                        return rows.map(({ tx, count }, i) => (
+                          <tr key={tx.id}><td className="p-3 text-slate-400 dark:text-slate-500 font-mono text-[11px]">{i + 1}</td>
+                            <td className="p-3 text-emerald-700 dark:text-emerald-400 font-bold">{tx.reference || tx.id}</td>
+                            <td className="p-3 text-slate-900 dark:text-slate-200 font-sans font-bold">{tx.date}</td>
+                            <td className="p-3 text-slate-800 dark:text-slate-200 font-sans font-semibold">{(tx.category || '').replace(/: .*$/, '')}</td>
+                            <td className="p-3 text-right font-black text-slate-900 dark:text-white">{count}</td>
+                            <td className="p-3 text-right text-slate-800 dark:text-slate-300 font-bold">UGX {Math.round(tx.amount / Math.abs(count)).toLocaleString()}</td>
+                            <td className="p-3 text-right font-black text-emerald-700 dark:text-emerald-400">UGX {Number(tx.amount || 0).toLocaleString()}</td>
+                            <td className="p-3 text-center font-sans">
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-400 text-[10px] font-bold">Completed</span>
+                            </td>
+                          </tr>
+                        ));
+                      })()}
                     </tbody>
                   </table>
                 </div>
@@ -1256,6 +1227,12 @@ export default function MemberPortal() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 font-mono">
+                      {Number(currentMember.broughtForward) > 0 && (
+                        <tr><td className="p-2.5" /><td className="p-2.5 font-sans font-bold text-slate-900 dark:text-slate-200">Brought forward</td>
+                          <td className="p-2.5 text-right font-bold text-slate-900 dark:text-white">UGX {Number(currentMember.broughtForward).toLocaleString()}</td>
+                          <td className="p-2.5 text-right">UGX 0</td>
+                          <td className="p-2.5 text-right font-black text-emerald-700 dark:text-emerald-400">UGX {Number(currentMember.broughtForward).toLocaleString()}</td><td /></tr>
+                      )}
                       {[
                         { m: 'January', key: 'jan' as const, val: currentMember.jan, fee: currentMember.adminFee, idx: 0 },
                         { m: 'February', key: 'feb' as const, val: currentMember.feb, fee: 0, idx: 1 },
@@ -1303,30 +1280,7 @@ export default function MemberPortal() {
 
               {/* Transactions History */}
               <div className="bg-white dark:bg-slate-900 border-2 border-emerald-500/40 dark:border-emerald-600/40 rounded-2xl p-5 shadow-sm space-y-3">
-                <h4 className="font-extrabold text-slate-900 dark:text-white text-sm">Recent Transactions</h4>
-                <div className="space-y-2">
-                  {transactions
-                    .filter(tx =>
-                      tx.category?.includes(currentMember.name) ||
-                      tx.description?.includes(currentMember.name) ||
-                      tx.category?.includes(currentMember.memberId) ||
-                      tx.description?.includes(currentMember.memberId)
-                    )
-                    .slice(0, 20)
-                    .map(tx => (
-                      <div key={tx.id} className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-                        <div>
-                          <p className="font-bold text-slate-900 dark:text-white">{tx.category || tx.description}</p>
-                          <p className="text-[11px] text-slate-600 dark:text-slate-400 font-mono font-medium">{tx.date} &middot; Ref: {tx.reference || 'N/A'}</p>
-                        </div>
-                        <div className="text-right">
-                          <span className={`font-mono font-black ${tx.type === 'Income' ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                            {tx.type === 'Income' ? '+' : '-'} UGX {tx.amount.toLocaleString()}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                </div>
+                <MemberHistory memberId={currentMember.memberId} />
               </div>
             </div>
           )}
@@ -2155,7 +2109,7 @@ export default function MemberPortal() {
       {/* MODAL: MONTHLY STATEMENT */}
       {selectedMonthStatement && (() => {
         const idx = selectedMonthStatement.monthIndex;
-        let openingBal = 0;
+        let openingBal = Number(currentMember.broughtForward) || 0;
         for (let i = 0; i < idx; i++) {
           const k = MONTH_KEYS[i];
           openingBal += Number((currentMember as any)[k]) || 0;
@@ -2168,12 +2122,9 @@ export default function MemberPortal() {
         const closingBal = openingBal + netAmt;
 
         // Month transactions
-        const monthTxList = transactions.filter(tx => {
-          const matchMember = tx.category.includes(currentMember.name) || tx.description.includes(currentMember.name);
-          const monthNum = String(idx + 1).padStart(2, '0');
-          const dateMatch = tx.date && tx.date.includes(`-${monthNum}-`);
-          const textMatch = tx.description.toLowerCase().includes(selectedMonthStatement.name.toLowerCase()) || tx.category.toLowerCase().includes(selectedMonthStatement.name.toLowerCase());
-          return matchMember && (dateMatch || textMatch);
+        const monthTxList = SaccoFarmStore.getMemberHistory(currentMember.memberId).filter(tx => {
+          const said = (tx.month || /Monthly savings for ([A-Za-z]{3})/.exec(tx.description || '')?.[1] || '').toLowerCase();
+          return said ? said === selectedMonthStatement.key : !!tx.date && tx.date.slice(5, 7) === String(idx + 1).padStart(2, '0');
         });
 
         return (
@@ -2243,65 +2194,8 @@ export default function MemberPortal() {
                 <h4 className="text-xs font-extrabold text-slate-900 dark:text-white uppercase tracking-wider">
                   Itemized Ledger Activity for {selectedMonthStatement.name}
                 </h4>
-                <div className="border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden text-xs">
-                  <table className="w-full text-left">
-                    <thead className="bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-800">
-                      <tr><th className="p-2.5 w-10">#</th>
-                        <th className="p-2.5">Date / Ref</th>
-                        <th className="p-2.5">Particulars & Purpose</th>
-                        <th className="p-2.5 text-right">Amount</th>
-                        <th className="p-2.5 text-center">Audit</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
-                      {monthTxList.length > 0 ? (
-                        monthTxList.map((tx, __n) => (
-                          <tr key={tx.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30"><td className="p-2.5 text-slate-400 dark:text-slate-500 font-mono text-[11px]">{__n + 1}</td>
-                            <td className="p-2.5">
-                              <span className="font-sans font-bold text-slate-900 dark:text-white block">{tx.date}</span>
-                              <span className="text-[10px] text-slate-500">{tx.reference || 'REF-N/A'}</span>
-                            </td>
-                            <td className="p-2.5 font-sans">
-                              <span className="font-bold text-slate-900 dark:text-white block">{tx.category}</span>
-                              <span className="text-[11px] text-slate-600 dark:text-slate-400 font-medium">{tx.description}</span>
-                            </td>
-                            <td className="p-2.5 text-right font-black text-emerald-700 dark:text-emerald-400">
-                              + UGX {tx.amount.toLocaleString()}
-                            </td>
-                            <td className="p-2.5 text-center font-sans">
-                              <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-400 text-[9px] font-bold">
-                                RECONCILED
-                              </span>
-                            </td>
-                          </tr>
-                        ))
-                      ) : (
-                        <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/30"><td />
-                          <td className="p-2.5">
-                            <span className="font-sans font-bold text-slate-900 dark:text-white block">2026-{(idx + 1).toString().padStart(2, '0')}-05</span>
-                            <span className="text-[10px] text-slate-500">MOM-{selectedMonthStatement.key.toUpperCase()}-001</span>
-                          </td>
-                          <td className="p-2.5 font-sans">
-                            <span className="font-bold text-slate-900 dark:text-white block">
-                              Regular Monthly Savings Contribution ({selectedMonthStatement.name})
-                            </span>
-                            <span className="text-[11px] text-slate-600 dark:text-slate-400 font-medium">
-                              Direct credit to {currentMember.name} SACCO savings account
-                            </span>
-                          </td>
-                          <td className="p-2.5 text-right font-black text-emerald-700 dark:text-emerald-400">
-                            + UGX {grossAmt.toLocaleString()}
-                          </td>
-                          <td className="p-2.5 text-center font-sans">
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-400 text-[9px] font-bold">
-                              RECONCILED
-                            </span>
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                {monthTxList.length === 0 && <p className="text-xs text-slate-500">No transactions.</p>}
+                {monthTxList.map((tx, i) => <HistoryRow key={tx.id} t={tx} n={i + 1} />)}
               </div>
 
               {/* Action Buttons */}

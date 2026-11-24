@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Image as ImageIcon, Mic, Send, Square, Trash2 } from 'lucide-react';
 import { SaccoFarmStore, ChatMessage, MemberPaymentRequest, requireReason } from '../../services/saccoFarmStore';
 import { getSession } from '../../services/api';
+import { keepMedia } from '../../services/mediaStore';
 import { MAX_VOICE_SECONDS, mediaUrl, uploadImage, uploadVoice } from '../../services/chatMedia';
 
 /** Opens WhatsApp for a phone number (local numbers are taken as Ugandan). */
@@ -41,11 +42,16 @@ export function useChatUnread(memberId?: string): number {
   };
   const [n, setN] = useState(count);
   useEffect(() => {
-    const r = () => setN(count());
+    const r = () => {
+      setN(count());
+      const list = SaccoFarmStore.getChat().filter(m => m.path && (!memberId || m.memberId === memberId));
+      if (list.length) keepMedia(list.sort((a, b) => b.at.localeCompare(a.at)).map(m => m.path!));
+    };
     r();
+    window.addEventListener('online', r);
     window.addEventListener('dc_storage_update', r);
     window.addEventListener('dc_chat_read', r);
-    return () => { window.removeEventListener('dc_storage_update', r); window.removeEventListener('dc_chat_read', r); };
+    return () => { window.removeEventListener('online', r); window.removeEventListener('dc_storage_update', r); window.removeEventListener('dc_chat_read', r); };
   }, [memberId]);
   return n;
 }
@@ -55,8 +61,10 @@ function Media({ m }: { m: ChatMessage }) {
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let on = true;
-    if (m.path) mediaUrl(m.path).then(u => on && setUrl(u)).catch(() => on && setFailed(true));
-    return () => { on = false; };
+    const load = () => { if (m.path) mediaUrl(m.path).then(u => { if (on) { setUrl(u); setFailed(false); } }).catch(() => on && setFailed(true)); };
+    load();
+    window.addEventListener('online', load);
+    return () => { on = false; window.removeEventListener('online', load); };
   }, [m.path]);
   if (failed) return <span className="italic opacity-70">{m.kind === 'image' ? 'Photo' : 'Voice note'} not available now</span>;
   if (!url) return <span className="opacity-70">…</span>;

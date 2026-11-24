@@ -5,6 +5,7 @@ import AccessDenied from '../../components/AccessDenied';
 import { applyTheme, getTheme } from '../../services/theme';
 import ChatPanel, { chatAccess } from '../../components/chat/ChatPanel';
 import ExchangeRates from '../../components/ExchangeRates';
+import MemberHistory from '../../components/members/MemberHistory';
 import ReasonHistory from '../../components/ReasonHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import { requireReason, SaccoFarmStore,
@@ -1111,6 +1112,7 @@ export default function AccountantPortal() {
               </div>
             </div>
 
+            <div className="max-h-80 overflow-y-auto"><MemberHistory key={`history-${selectedMember.memberId}`} memberId={selectedMember.memberId} /></div>
             <ReasonHistory key={selectedMember.memberId} memberId={selectedMember.memberId} ids={[selectedMember.id]} />
             <div className="pt-2 flex justify-end">
               <button

@@ -847,8 +847,9 @@ create or replace function public.guard_member_money() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare k text;
 begin
-  if auth.uid() is null or public.is_admin() or (public.money_desk() and public.has_task('dividends')) or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
-  foreach k in array array['savings','shares','sharesValue','total','withdrawable','adminFee',
+  if auth.uid() is null or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
+  if tg_op = 'INSERT' and public.is_admin() then return new; end if;
+  foreach k in array array['savings','shares','sharesValue','total','withdrawable','adminFee','broughtForward',
                            'jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec']
   loop
     if tg_op = 'UPDATE' then
@@ -857,6 +858,10 @@ begin
       new.data := jsonb_set(new.data, array[k], '0'::jsonb);
     end if;
   end loop;
+  if tg_op = 'UPDATE' then
+    new.data := new.data || jsonb_build_object('sharesValue', coalesce(public.jnum(new.data->>'shares'), 0)
+      * coalesce((select public.jnum(value #>> '{}') from public.app_settings where key = 'share_par_value'), 0));
+  end if;
   return new;
 end $$;
 drop trigger if exists guard_member_money on public.members;
@@ -1089,14 +1094,113 @@ begin
   end loop;
 end $$;
 
+-- ── Money history: every change of a member's savings or shares has a ledger entry, whoever made it ──
+-- Months plus what the member had before (brought forward)
+create or replace function public.member_paid_in(d jsonb) returns numeric
+language sql immutable set search_path = public as $$
+  select coalesce(public.jnum(d->>'broughtForward'), 0) + coalesce(sum(coalesce(public.jnum(d->>k), 0)), 0)
+    from unnest(array['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec']) k
+$$;
+
+create or replace function public.post_member_entry(p_member text, p_name text, p_label text, p_descr text, p_amount numeric, p_shares numeric, p_up boolean, p_id text default null) returns void
+language plpgsql security definer set search_path = public as $$
+declare txid text := coalesce(p_id, 'TX-ADJ-' || replace(gen_random_uuid()::text, '-', '')); acc text := case when p_shares is null then '3010 — Member Savings' else '3020 — Share Capital' end;
+  was text := coalesce(current_setting('app.bypass_guard', true), ''); me text;
+begin
+  select coalesce(nullif(full_name, ''), email) into me from public.profiles where id = auth.uid();
+  perform set_config('app.bypass_guard', 'on', true);
+  insert into public.transactions (id, data) values (txid, jsonb_strip_nulls(jsonb_build_object('id', txid, 'memberId', p_member,
+    'date', to_char(now() at time zone 'Africa/Kampala', 'YYYY-MM-DD'), 'type', 'Journal', 'source', 'Bank',
+    'debitAccount', case when p_up then '3090 — Member Balance Adjustments' else acc end, 'creditAccount', case when p_up then acc else '3090 — Member Balance Adjustments' end,
+    'category', p_label || ': ' || coalesce(p_name, '') || ' (' || p_member || ')', 'amount', p_amount, 'shareCount', p_shares, 'description', p_descr,
+    'reference', left(txid, 16), 'isBanked', true, 'recordedBy', coalesce(me, 'System')))) on conflict (id) do nothing;
+  perform set_config('app.bypass_guard', was, true);
+end $$;
+
+create or replace function public.member_money_history() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare o jsonb := case when tg_op = 'UPDATE' then old.data else '{}'::jsonb end; d numeric; par numeric; k text; note text;
+begin
+  if coalesce(current_setting('app.money_posted', true), '') = 'on' then return new; end if;
+  d := public.member_paid_in(new.data) - public.member_paid_in(o);
+  select string_agg(initcap(case when x = 'broughtForward' then 'brought forward' else x end) || ': ' || trim(to_char(coalesce(public.jnum(o->>x), 0), 'FM999,999,999,999,990')) || ' to ' || trim(to_char(coalesce(public.jnum(new.data->>x), 0), 'FM999,999,999,999,990')), ', ')
+    into note from unnest(array['broughtForward','jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec']) x
+   where coalesce(public.jnum(o->>x), 0) <> coalesce(public.jnum(new.data->>x), 0);
+  if d <> 0 then perform public.post_member_entry(new.member_id, new.data->>'name', 'Savings updated', coalesce(note, 'Savings updated'), abs(d), null, d > 0); end if;
+  d := coalesce(public.jnum(new.data->>'shares'), 0) - coalesce(public.jnum(o->>'shares'), 0);
+  if d <> 0 then
+    select coalesce(public.jnum(value #>> '{}'), 0) into par from public.app_settings where key = 'share_par_value';
+    perform public.post_member_entry(new.member_id, new.data->>'name', 'Shares updated',
+      'Shares: ' || coalesce(public.jnum(o->>'shares'), 0) || ' to ' || coalesce(public.jnum(new.data->>'shares'), 0), abs(d) * coalesce(par, 0), d, d > 0);
+  end if;
+  if tg_op = 'UPDATE' then
+    d := coalesce(nullif(public.jnum(new.data->>'adminFee'), 0), 50000) - coalesce(nullif(public.jnum(o->>'adminFee'), 0), 50000);
+    if d <> 0 then perform public.post_member_entry(new.member_id, new.data->>'name', 'Admin fee updated', 'Admin fee updated', abs(d), null, d < 0); end if;
+  end if;
+  return new;
+end $$;
+drop trigger if exists zz_member_money_history on public.members;
+create trigger zz_member_money_history after insert or update on public.members for each row execute function public.member_money_history();
+
+-- Money the office records for a member. The entry itself credits the balance, on top of whatever the database
+-- holds at that moment, so a device with old figures can never overwrite the amount a member had.
+create or replace function public.member_entry_kind(d jsonb) returns text
+language sql immutable set search_path = public as $$
+  select case
+    when d->>'type' = 'Income' and d->>'category' like 'Member Savings: %' then 'savings'
+    when d->>'type' = 'Income' and d->>'category' like 'Share Capital Purchase: %' then 'shares'
+    when d->>'type' = 'Expense' and d->>'category' like 'Member Savings Withdrawal: %' then 'withdrawal'
+    when d->>'type' = 'Journal' and d->>'reference' ~ '^DIV-[0-9]{4}-PAY-' then 'dividend' end
+$$;
+create or replace function public.guard_member_entry() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare kind text := public.member_entry_kind(new.data);
+begin
+  if kind is null or auth.uid() is null or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
+  if not (public.is_admin() or (kind = 'dividend' and public.money_desk() and public.has_task('dividends'))) then
+    raise exception 'Only the Admin can post money to a member.';
+  end if;
+  if coalesce(public.jnum(new.data->>'amount'), 0) <= 0 then raise exception 'The amount must be more than zero.'; end if;
+  return new;
+end $$;
+drop trigger if exists guard_member_entry on public.transactions;
+create trigger guard_member_entry before insert on public.transactions for each row execute function public.guard_member_entry();
+
+create or replace function public.apply_member_entry() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare kind text := public.member_entry_kind(new.data); m record; d jsonb; mon text; n numeric; par numeric; amt numeric := public.jnum(new.data->>'amount');
+begin
+  if kind is null or auth.uid() is null or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
+  select * into m from public.members where member_id = new.member_id for update;
+  if not found then raise exception 'Member not found.'; end if;
+  d := m.data;
+  if kind = 'shares' then
+    n := coalesce(public.jnum(new.data->>'shareCount'), public.jnum(substring(new.data->>'description' from 'Purchased ([0-9]+) share')));
+    if coalesce(n, 0) < 1 or n <> floor(n) then raise exception 'The number of shares is not valid.'; end if;
+    d := jsonb_set(d, '{shares}', to_jsonb(coalesce(public.jnum(d->>'shares'), 0) + n));
+  elsif kind = 'withdrawal' then
+    if amt > coalesce(public.jnum(d->>'withdrawable'), 0) then raise exception 'This is more than the member can withdraw.'; end if;
+    d := public.member_take(d, amt);
+  else
+    mon := lower(coalesce(new.data->>'month', substring(new.data->>'description' from 'Monthly savings for ([A-Za-z]{3})'), ''));
+    if mon not in ('jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec') then mon := lower(to_char(now() at time zone 'Africa/Kampala', 'Mon')); end if;
+    d := jsonb_set(d, array[mon], to_jsonb(coalesce(public.jnum(d->>mon), 0) + amt));
+  end if;
+  perform set_config('app.money_posted', 'on', true);
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.members set data = public.member_totals(d) where id = m.id;
+  perform set_config('app.bypass_guard', 'off', true);
+  perform set_config('app.money_posted', 'off', true);
+  return new;
+end $$;
+drop trigger if exists zz_apply_member_entry on public.transactions;
+create trigger zz_apply_member_entry after insert on public.transactions for each row execute function public.apply_member_entry();
+
 -- ── Approving money: checked, credited and posted to the ledger together, or not at all ──
 create or replace function public.member_totals(d jsonb) returns jsonb
 language plpgsql stable set search_path = public as $$
-declare total numeric := 0; k text; fee numeric; sav numeric; sh numeric; par numeric;
+declare total numeric := public.member_paid_in(d); fee numeric; sav numeric; sh numeric; par numeric;
 begin
-  foreach k in array array['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'] loop
-    total := total + coalesce(public.jnum(d->>k), 0);
-  end loop;
   fee := coalesce(nullif(public.jnum(d->>'adminFee'), 0), 50000);
   sav := greatest(0, total - fee);
   sh := coalesce(public.jnum(d->>'shares'), 0);
@@ -1110,7 +1214,7 @@ create or replace function public.member_take(d jsonb, p_amount numeric) returns
 language plpgsql immutable set search_path = public as $$
 declare k text; cur numeric; left_ numeric := p_amount; t numeric;
 begin
-  foreach k in array array['dec','nov','oct','sep','aug','jul','jun','may','apr','mar','feb','jan'] loop
+  foreach k in array array['dec','nov','oct','sep','aug','jul','jun','may','apr','mar','feb','jan','broughtForward'] loop
     cur := coalesce(public.jnum(d->>k), 0);
     t := least(cur, left_);
     if t > 0 then d := jsonb_set(d, array[k], to_jsonb(cur - t)); left_ := left_ - t; end if;
@@ -1168,7 +1272,9 @@ begin
 
   perform set_config('app.bypass_guard', 'on', true);
   if r.kind = 'WITHDRAWAL' or r.purpose in ('shares', 'savings') then
+    perform set_config('app.money_posted', 'on', true);
     update public.members set data = public.member_totals(d) where id = m.id;
+    perform set_config('app.money_posted', 'off', true);
   end if;
   perform set_config('app.bypass_guard', 'on', true);
   insert into public.transactions (id, data) values (txid, jsonb_build_object('id', txid, 'memberId', r.member_id, 'date', to_char(today, 'YYYY-MM-DD'),
@@ -1207,7 +1313,9 @@ begin
   d := jsonb_set(d, '{shares}', to_jsonb(coalesce(public.jnum(d->>'shares'), 0) + cnt));
   select coalesce(nullif(full_name, ''), email) into me from public.profiles where id = auth.uid();
   perform set_config('app.bypass_guard', 'on', true);
+  perform set_config('app.money_posted', 'on', true);
   update public.members set data = public.member_totals(d) where id = m.id;
+  perform set_config('app.money_posted', 'off', true);
   perform set_config('app.bypass_guard', 'on', true);
   insert into public.transactions (id, data) values (txid, jsonb_build_object('id', txid, 'memberId', r.member_id, 'date', to_char(now() at time zone 'Africa/Kampala', 'YYYY-MM-DD'),
     'type', 'Journal', 'source', 'Bank', 'debitAccount', '3010 — Member Savings', 'creditAccount', '3020 — Share Capital',
@@ -1233,7 +1341,7 @@ begin
   if not found then raise exception 'Member not found.'; end if;
   if not public.is_admin() and public.is_own_member(p_member_id) then raise exception 'You cannot change your own figures. The Admin must do it.'; end if;
   for k in select jsonb_object_keys(p_patch) loop
-    if k <> all (array['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec','shares','adminFee']) then
+    if k <> all (array['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec','shares','adminFee','broughtForward']) then
       raise exception '% cannot be changed here.', k;
     end if;
     v := case when jsonb_typeof(p_patch->k) = 'number' then (p_patch->>k)::numeric end;
@@ -2119,6 +2227,9 @@ grant execute on function public.approve_payment(text) to authenticated;
 revoke all on function public.approve_share_conversion(text) from public, anon;
 grant execute on function public.approve_share_conversion(text) to authenticated;
 revoke all on function public.member_totals(jsonb) from public, anon, authenticated;
+revoke all on function public.member_paid_in(jsonb) from public, anon, authenticated;
+revoke all on function public.member_entry_kind(jsonb) from public, anon, authenticated;
+revoke all on function public.post_member_entry(text, text, text, text, numeric, numeric, boolean, text) from public, anon, authenticated;
 revoke all on function public.member_take(jsonb, numeric) from public, anon, authenticated;
 revoke all on function public.authorize_member_login(text, text) from public, anon;
 grant execute on function public.authorize_member_login(text, text) to authenticated;
@@ -2170,6 +2281,50 @@ begin
     with check (bucket_id = 'chat' and split_part(name, '/', 2) in ('chat', 'order') and public.chat_upload_ok(split_part(name, '/', 1))
            and (split_part(name, '/', 1) = (select public.my_member_id()) or (select public.chat_desk())
            or (split_part(name, '/', 2) = 'order' and (select public.pay_desk()))))$p$;
+end $$;
+
+-- ════════════════════════════════════════════════════════════════════════════
+--  8d. ONCE: amounts members already had get their place in the records and the history
+-- ════════════════════════════════════════════════════════════════════════════
+do $$
+declare m record; d jsonb; fee numeric; sav numeric; net numeric; n numeric; par numeric;
+begin
+  if exists (select 1 from public.app_settings where key = 'member_history_v1') then return; end if;
+  perform set_config('app.bypass_guard', 'on', true);
+  -- loans given out before the member's number was kept on the entry (only when exactly one member has that name)
+  update public.transactions t set data = t.data || jsonb_build_object('memberId', x.mid)
+    from (select t2.id, min(m2.member_id) mid from public.transactions t2 join public.members m2
+            on length(trim(coalesce(m2.data->>'name', ''))) > 2 and left(t2.data->>'description', length('Loan disbursement to ' || (m2.data->>'name') || ' for ')) = 'Loan disbursement to ' || (m2.data->>'name') || ' for '
+           where t2.member_id is null and t2.data->>'category' = 'Loan Facility Disbursement' group by t2.id having count(*) = 1) x
+   where t.id = x.id;
+  select coalesce(public.jnum(value #>> '{}'), 0) into par from public.app_settings where key = 'share_par_value';
+  for m in select * from public.members loop
+    d := m.data;
+    fee := coalesce(nullif(public.jnum(d->>'adminFee'), 0), 50000);
+    sav := coalesce(public.jnum(d->>'savings'), 0);
+    -- savings not explained by the months: kept as brought forward, or the next payment would lose them
+    if sav > greatest(0, public.member_paid_in(d) - fee) then
+      d := d || jsonb_build_object('broughtForward', coalesce(public.jnum(d->>'broughtForward'), 0) + sav + fee - public.member_paid_in(d));
+      perform set_config('app.money_posted', 'on', true);
+      perform set_config('app.bypass_guard', 'on', true);
+      update public.members set data = public.member_totals(d) where id = m.id;
+      perform set_config('app.money_posted', 'off', true);
+    end if;
+    select coalesce(sum(case when public.member_entry_kind(t.data) in ('savings', 'dividend') then t.amount
+                             when public.member_entry_kind(t.data) = 'withdrawal' or t.data->>'category' like 'Share Conversion: %' then -t.amount else 0 end), 0),
+           coalesce(sum(case when public.member_entry_kind(t.data) = 'shares' then public.jnum(substring(t.data->>'description' from 'Purchased ([0-9]+) share'))
+                             when t.data->>'category' like 'Share Conversion: %' then public.jnum(substring(t.data->>'description' from 'to ([0-9]+) share')) end), 0)
+      into net, n from public.transactions t where t.member_id = m.member_id;
+    if public.member_paid_in(d) > net then
+      perform public.post_member_entry(m.member_id, d->>'name', 'Balance brought forward', 'Savings before this history started', public.member_paid_in(d) - net, null, true, 'TX-BF-' || m.member_id);
+    end if;
+    if coalesce(public.jnum(d->>'shares'), 0) > n then
+      n := public.jnum(d->>'shares') - n;
+      perform public.post_member_entry(m.member_id, d->>'name', 'Shares brought forward', n || ' share(s) before this history started', n * coalesce(par, 0), n, true, 'TX-BFS-' || m.member_id);
+    end if;
+  end loop;
+  perform set_config('app.bypass_guard', 'off', true);
+  insert into public.app_settings (key, value) values ('member_history_v1', 'true'::jsonb) on conflict (key) do nothing;
 end $$;
 
 -- ════════════════════════════════════════════════════════════════════════════

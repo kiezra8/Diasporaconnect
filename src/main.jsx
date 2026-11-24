@@ -6,9 +6,9 @@ import App from './App';
 import './index.css';
 import { initTheme } from './services/theme.ts';
 import { database, savedSignIn } from './services/database.ts';
-import { supabase } from './services/supabase.ts';
+import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from './services/supabase.ts';
 import { SaccoFarmStore } from './services/saccoFarmStore.ts';
-import { getSession, setSession, clearSession } from './services/api.ts';
+import { api, getSession, setSession, clearSession } from './services/api.ts';
 
 // Apply persisted theme before first render to avoid flash
 initTheme();
@@ -43,6 +43,7 @@ window.addEventListener('dc_db_rejected', (e) => {
 supabase.auth.onAuthStateChange((event, sbSession) => {
   const s = getSession();
   if (!s?.backend) return;
+  if (s.offline) return; // handled below when the internet is back
   // without internet the sign-in cannot be renewed yet: stay signed in on this device
   if (event === 'SIGNED_OUT' || (event === 'INITIAL_SESSION' && !sbSession && navigator.onLine !== false && !savedSignIn())) {
     clearSession();
@@ -50,6 +51,19 @@ supabase.auth.onAuthStateChange((event, sbSession) => {
     setSession({ ...s, token: sbSession.access_token });
   }
 });
+
+// Signed in without internet: once it is back the sign-in is checked for real (staff then enter their code)
+let finishing = false;
+const finishOffline = async () => {
+  if (finishing || navigator.onLine === false || !getSession()?.offline) return;
+  finishing = true;
+  try {
+    const reachable = await fetch(`${SUPABASE_URL}/auth/v1/health`, { headers: { apikey: SUPABASE_ANON_KEY } }).then(() => true, () => false);
+    if (reachable && !(await api.finishOfflineSignIn())) { clearSession(); window.location.replace('/signin'); }
+  } catch { /* tried again */ } finally { finishing = false; }
+};
+window.addEventListener('online', finishOffline);
+setInterval(finishOffline, 30000);
 
 // Opens without internet: the app itself is kept on the device
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {

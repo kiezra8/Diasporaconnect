@@ -7,6 +7,7 @@
 import { getSession, setSession, clearSession } from './api';
 import { supabase, accessToken } from './supabase';
 import { API_BASE_URL } from './api';
+import { forgetMedia } from './mediaStore';
 import { SaccoFarmStore, STORAGE_KEYS, SmsMessage } from './saccoFarmStore';
 
 type Row = Record<string, any>;
@@ -292,6 +293,11 @@ async function renumberMember(oldId: string) {
   if (error || !no) throw error || new Error('no number');
   const list: Row[] = readLocal(STORAGE_KEYS.MEMBERS) || [];
   writeLocal(STORAGE_KEYS.MEMBERS, list.map(m => (m.id === oldId ? { ...m, id: no, memberId: no } : m)));
+  // money entered for this person, not sent yet, follows the new number
+  const sent = meta.rows[STORAGE_KEYS.TRANSACTIONS] || {};
+  const txs: Row[] = readLocal(STORAGE_KEYS.TRANSACTIONS) || [];
+  const moved = (v: any) => (typeof v === 'string' ? v.split(oldId).join(no) : v);
+  writeLocal(STORAGE_KEYS.TRANSACTIONS, txs.map(t => (t.memberId === oldId && !(t.id in sent) ? { ...t, memberId: no, category: moved(t.category), description: moved(t.description) } : t)));
   again.add(STORAGE_KEYS.MEMBERS); // send it under its new number, and fetch the record that owns the old one
   setTimeout(() => { pullTable(BY_KEY.get(STORAGE_KEYS.MEMBERS)!, true).catch(() => {}); }, 1500);
   announce();
@@ -438,6 +444,7 @@ async function loadEverything(uid: string) {
   const sameUser = meta.owner === uid;
   if (!sameUser) {
     keepUnsent();
+    forgetMedia(uid);
     meta = { owner: uid, rows: {}, settings: {} };
   }
 
@@ -536,15 +543,15 @@ export const database = {
     const { data } = await supabase.auth.getSession();
     let uid = data.session?.user?.id;
     // opened without internet: work from this device's copy, for the person it belongs to
-    if (!uid && s?.backend && savedSignIn()) { loadMeta(); if (meta.owner === s.id) uid = s.id; }
+    if (!uid && s?.backend && (s.offline || savedSignIn())) { loadMeta(); if (meta.owner === s.id) uid = s.id; }
     if (!s?.backend || !uid) { database.stop(); return; }
     const offline = !data.session;
-    if (active && meta.owner === uid) return;
+    if (active && meta.owner === uid) { if (!offline && needsReload) comeBack(); return; }
 
     // The role saved in this browser could have been edited; the database's record is the truth
     const { data: profile, error: profileError } = offline ? { data: null, error: { message: 'no internet' } as any } : await supabase.from('profiles').select('role, member_id, active, full_name, email, kyc_exempt').eq('id', uid).maybeSingle();
     if (!profileError) {
-      if (!profile || !profile.active || (profile.role === 'MEMBER' && !profile.member_id)) { clearSession(); return; }
+      if (!profile || !profile.active || (profile.role === 'MEMBER' && !profile.member_id)) { clearSession(!!profile && !profile.active); return; }
       // staff sessions must have passed two-step login; members' too once they turned it on
       const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
       if (aal?.currentLevel !== 'aal2' && (profile.role !== 'MEMBER' || aal?.nextLevel === 'aal2')) { clearSession(); return; }
@@ -598,11 +605,25 @@ export const database = {
     if (channel) { supabase.removeChannel(channel); channel = null; }
   },
 
+  /** Signed in without internet: puts this person's locked copy back. */
+  restoreLocal(uid: string, bag: Record<string, string>) {
+    loadMeta();
+    const here = meta.owner === uid; // newer work of the same person was left here
+    if (!here) {
+      if (meta.owner) keepUnsent();
+      for (const t of TABLES) localStorage.removeItem(t.key);
+    }
+    for (const [k, v] of Object.entries(bag)) if (!here || k.startsWith('sb-')) rawSetItem.call(localStorage, k, v);
+    loadMeta();
+    if (!here) { TABLES.forEach(t => restoreUnsent(uid, t)); localStorage.removeItem(UNSENT + uid); }
+  },
+
   /**
    * After sign-out: remove the SACCO records kept in this browser so the next person using
    * this computer cannot see them. Changes not yet saved to the database are kept.
    */
   forgetLocalData(): boolean {
+    forgetMedia();
     loadMeta();
     if (!meta.owner) return false;
     for (const cfg of TABLES) {
@@ -625,7 +646,7 @@ export const database = {
       await flushAll();
       const { data, error } = await supabase.rpc('admin_change', { p_table: table, p_id: id, p_action: action, p_patch: patch, p_reason: reason });
       if (error) return { success: false, msg: error.code === 'PGRST202' ? 'Run the latest supabase/schema.sql in Supabase first.' : error.message };
-      for (const k of new Set([BY_TABLE.get(table)!.key, STORAGE_KEYS.AUDIT])) await pullTable(BY_KEY.get(k)!, true).catch(() => {});
+      for (const k of new Set([BY_TABLE.get(table)!.key, ...(table === 'members' ? [STORAGE_KEYS.TRANSACTIONS] : []), STORAGE_KEYS.AUDIT])) await pullTable(BY_KEY.get(k)!, true).catch(() => {});
       announce();
       return { success: true, msg: String(data || 'Saved.') };
     } catch { return { success: false, msg: 'No internet. Nothing was changed.' }; }
@@ -649,7 +670,7 @@ export const database = {
       await flushAll();
       const { data, error } = await supabase.rpc('set_member_money', { p_member_id: memberNo, p_patch: patch, p_reason: reason });
       if (error) return { success: false, msg: error.code === 'PGRST202' ? 'Run the latest supabase/schema.sql in Supabase first.' : error.message };
-      for (const k of [STORAGE_KEYS.MEMBERS, STORAGE_KEYS.AUDIT]) await pullTable(BY_KEY.get(k)!, true).catch(() => {});
+      for (const k of [STORAGE_KEYS.MEMBERS, STORAGE_KEYS.TRANSACTIONS, STORAGE_KEYS.AUDIT]) await pullTable(BY_KEY.get(k)!, true).catch(() => {});
       announce();
       return { success: true, msg: String(data || 'Saved.') };
     } catch { return { success: false, msg: 'No internet. Nothing was changed.' }; }
