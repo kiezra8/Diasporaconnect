@@ -1156,7 +1156,9 @@ create or replace function public.guard_member_entry() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare kind text := public.member_entry_kind(new.data);
 begin
-  if kind is null or auth.uid() is null or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
+  if auth.uid() is null or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
+  if coalesce(new.data->>'debitAccount', '') like '3090%' or coalesce(new.data->>'creditAccount', '') like '3090%' then raise exception 'This account is kept by the system.'; end if;
+  if kind is null then return new; end if;
   if not (public.is_admin() or (kind = 'dividend' and public.money_desk() and public.has_task('dividends'))) then
     raise exception 'Only the Admin can post money to a member.';
   end if;
@@ -2404,6 +2406,39 @@ begin
   end loop;
   perform set_config('app.bypass_guard', 'off', true);
   insert into public.app_settings (key, value) values ('member_history_v1', 'true'::jsonb) on conflict (key) do nothing;
+end $$;
+
+-- Every run: each member's history adds up to their savings and shares. Balances are never changed here; a
+-- difference becomes one visible entry. If the balance is what was wrong, the Admin deletes that entry and the balance follows.
+do $$
+declare m record; net numeric; n numeric; par numeric; gap numeric; stamp text := to_char(clock_timestamp(), 'YYYYMMDDHH24MISSMS');
+begin
+  perform set_config('app.bypass_guard', 'on', true);
+  -- money received from a member but written without their number (only when exactly one member has that full name)
+  update public.transactions t set data = t.data || jsonb_build_object('memberId', x.mid)
+    from (select t2.id, min(m2.member_id) mid
+            from public.transactions t2 join public.members m2
+              on trim(coalesce(m2.data->>'name', '')) ~ '\S\s+\S'
+             and lower(' ' || regexp_replace(coalesce(t2.data->>'category', '') || ' ' || coalesce(t2.data->>'description', ''), '[^[:alnum:]]+', ' ', 'g') || ' ')
+                 like '% ' || lower(trim(regexp_replace(m2.data->>'name', '[^[:alnum:]]+', ' ', 'g'))) || ' %'
+           where t2.member_id is null and t2.data->>'type' = 'Income' and coalesce(t2.reference, '') !~ '^(MLK|VET|FEED|FD-PUR)-'
+           group by t2.id having count(*) = 1) x
+   where t.id = x.id;
+  select coalesce(public.jnum(value #>> '{}'), 0) into par from public.app_settings where key = 'share_par_value';
+  for m in select * from public.members loop
+    select coalesce(sum((e->>'pay')::numeric), 0), coalesce(sum((e->>'sh')::numeric), 0) into net, n
+      from (select public.member_effect(t.data) e from public.transactions t where t.member_id = m.member_id) x;
+    gap := public.member_paid_in(m.data) - net;
+    if gap <> 0 then
+      perform public.post_member_entry(m.member_id, m.data->>'name', 'Balance correction', 'The entries added up to ' || trim(to_char(net, 'FM999,999,999,999,990')) || ', the savings paid in are ' || trim(to_char(net + gap, 'FM999,999,999,999,990')),
+        abs(gap), null, gap > 0, 'TX-FIX-' || m.member_id || '-' || stamp);
+    end if;
+    gap := coalesce(public.jnum(m.data->>'shares'), 0) - n;
+    if gap <> 0 then
+      perform public.post_member_entry(m.member_id, m.data->>'name', 'Shares correction', 'Shares: ' || n || ' to ' || (n + gap), abs(gap) * coalesce(par, 0), gap, gap > 0, 'TX-FIXS-' || m.member_id || '-' || stamp);
+    end if;
+  end loop;
+  perform set_config('app.bypass_guard', 'off', true);
 end $$;
 
 -- ════════════════════════════════════════════════════════════════════════════

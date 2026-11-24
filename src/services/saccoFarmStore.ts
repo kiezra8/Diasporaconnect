@@ -1561,15 +1561,19 @@ export const SaccoFarmStore = {
   memberSign: (t: PettyCashTransaction): number => {
     if (t.type === 'Income') return 1;
     if (t.type === 'Expense') return /loan/i.test(t.category || '') ? 0 : -1;
+    if (!SaccoFarmStore.countsForMember(t)) return 0;
     const own = (a?: string) => /^30[12]0/.test(a || '');
     return (own(t.creditAccount) ? 1 : 0) - (own(t.debitAccount) ? 1 : 0);
   },
+  /** Journals the system made for this member (other journals only mention them). */
+  countsForMember: (t: PettyCashTransaction): boolean =>
+    /^3090/.test(t.debitAccount || '') || /^3090/.test(t.creditAccount || '') || /^Share Conversion: /.test(t.category || '') || /^DIV-[0-9]{4}-PAY-/.test(t.reference || ''),
   /** Savings paid in according to the history; should equal the member's total. */
   memberHistoryTotal: (memberId: string): number => SaccoFarmStore.getMemberHistory(memberId).reduce((s, t) => {
     const c = t.category || '';
     if (/^Member Savings: /.test(c) && t.type === 'Income') return s + t.amount;
     if (/^Member Savings Withdrawal: /.test(c)) return s - t.amount;
-    if (t.type !== 'Journal' || /^Admin fee/.test(c)) return s;
+    if (t.type !== 'Journal' || /^Admin fee/.test(c) || !SaccoFarmStore.countsForMember(t)) return s;
     return s + (/^3010/.test(t.creditAccount || '') ? t.amount : 0) - (/^3010/.test(t.debitAccount || '') ? t.amount : 0);
   }, 0),
 

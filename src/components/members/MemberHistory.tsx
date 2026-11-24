@@ -15,10 +15,32 @@ export default function MemberHistory({ memberId, title = 'Transaction History',
     window.addEventListener('dc_storage_update', r);
     return () => window.removeEventListener('dc_storage_update', r);
   }, []);
+  const member: any = SaccoFarmStore.getMembers().find(m => m.memberId === memberId);
+  const paidIn = SaccoFarmStore.memberHistoryTotal(memberId);
+  const waiting = memberId ? SaccoFarmStore.getPaymentRequests().filter(r => r.memberId === memberId && (r.status === 'PENDING_VERIFICATION' || r.status === 'VERIFIED_AWAITING_ADMIN')) : [];
   const list = memberId ? SaccoFarmStore.getMemberHistory(memberId) : [];
   return (
     <div className="space-y-2">
       <h4 className="font-extrabold text-slate-900 dark:text-white text-sm">{title}</h4>
+      {member && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+          {[['Paid in', `UGX ${paidIn.toLocaleString()}`], ['Admin fee', `- UGX ${Math.min(Math.max(paidIn, 0), member.adminFee || 50000).toLocaleString()}`], ['Savings', `UGX ${member.savings.toLocaleString()}`], ['Shares', String(member.shares)]].map(([k, v]) => (
+            <div key={k} className="p-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <p className="text-[10px] font-bold text-slate-500">{k}</p><p className="font-mono font-black text-slate-900 dark:text-white">{v}</p>
+            </div>
+          ))}
+        </div>
+      )}
+      {waiting.map(r => (
+        <div key={r.id} className="p-3 rounded-xl border border-dashed border-amber-400 flex items-center justify-between gap-3 text-xs text-left">
+          <div className="min-w-0 flex-1">
+            <p className="font-bold text-slate-900 dark:text-white">{r.purposeLabel}</p>
+            <p className="text-[11px] text-amber-600">{r.status === 'PENDING_VERIFICATION' ? 'Waiting for the Accountant' : 'Waiting for the Admin'}</p>
+            <p className="text-[11px] text-slate-500 font-mono">{r.submittedAt} &middot; {r.reference || r.id}</p>
+          </div>
+          <span className="font-mono font-bold text-slate-500 whitespace-nowrap">UGX {Number(r.amount || 0).toLocaleString()}</span>
+        </div>
+      ))}
       {list.length === 0 && <p className="text-xs text-slate-500">No transactions yet.</p>}
       {list.slice(0, shown).map((t, i) => (
         <div key={t.id}>
