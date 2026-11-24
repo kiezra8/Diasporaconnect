@@ -66,6 +66,7 @@ export function settings(current, resendKey) {
     mailer_templates_confirmation_content: template('confirm-signup.html'),
     mailer_subjects_recovery: 'Your Diaspora Connect reset code: {{ .Token }}',
     mailer_templates_recovery_content: template('reset-password.html'),
+    password_min_length: 10,
     mfa_totp_enroll_enabled: true, mfa_totp_verify_enabled: true,
     uri_allow_list: mergeUrls(current.uri_allow_list),
     ...(/localhost|127\.0\.0\.1/.test(current.site_url || 'localhost') ? { site_url: SITE } : {}),

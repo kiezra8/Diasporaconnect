@@ -6,6 +6,7 @@ import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
 import ExchangeRates from '../../components/ExchangeRates';
 import OtherSelect from '../../components/OtherSelect';
 import GiveLogin, { PasswordField, LoginReady } from '../../components/members/MemberLogin';
+import { database } from '../../services/database';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import { applyTheme, getTheme } from '../../services/theme';
 import {
@@ -531,14 +532,12 @@ export default function AdminPortal() {
 
   // ── Handlers ────────────────────────────────────────────────────────────────
   const handleAdminApproveConversion = (requestId: string) => {
-    checkPermission(['ADMIN'], 'Authorizing share conversion request', () => {
-      const res = SaccoFarmStore.approveShareConversionRequest(requestId, 'ADMIN', `${session?.fullName || 'Admin'} (Admin)`);
-      if (res.success) {
-        notify(res.msg);
-        reloadData();
-      } else {
-        notify(res.msg);
-      }
+    checkPermission(['ADMIN'], 'Authorizing share conversion request', async () => {
+      const reason = requireReason(`Approve share conversion ${requestId}`);
+      const res = await database.approveShareConversion(requestId);
+      if (res.success) { holdReason(reason); SaccoFarmStore.audit('approveShareConversion', 'ShareConversion', requestId, `Approved share conversion ${requestId} — shares credited`); }
+      notify(res.msg);
+      reloadData();
     });
   };
 

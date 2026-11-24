@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { SaccoFarmStore, MemberPaymentRequest } from '../../services/saccoFarmStore';
+import { database } from '../../services/database';
+import { requireReason, holdReason, SaccoFarmStore, MemberPaymentRequest } from '../../services/saccoFarmStore';
 
 interface Props {
   role: 'ACCOUNTANT' | 'ADMIN';
@@ -28,6 +29,7 @@ const statusText = (s: MemberPaymentRequest['status']) =>
 export default function PaymentRequestQueue({ role, actorName, onNotify, guard }: Props) {
   const [requests, setRequests] = useState<MemberPaymentRequest[]>(() => SaccoFarmStore.getPaymentRequests());
   const [showHistory, setShowHistory] = useState(false);
+  const [busy, setBusy] = useState('');
 
   useEffect(() => {
     const reload = () => setRequests(SaccoFarmStore.getPaymentRequests());
@@ -47,10 +49,17 @@ export default function PaymentRequestQueue({ role, actorName, onNotify, guard }
   const history = requests.filter(r => r.status === 'APPROVED' || r.status === 'REJECTED');
 
   const approve = (r: MemberPaymentRequest) =>
-    run(role === 'ACCOUNTANT' ? 'Verifying member payment evidence' : 'Authorizing member payment', () => {
-      const res = role === 'ACCOUNTANT'
-        ? SaccoFarmStore.verifyPaymentRequest(r.id, actorName)
-        : SaccoFarmStore.approvePaymentRequest(r.id, actorName);
+    run(role === 'ACCOUNTANT' ? 'Verifying member payment evidence' : 'Authorizing member payment', async () => {
+      if (role === 'ACCOUNTANT') {
+        const v = SaccoFarmStore.verifyPaymentRequest(r.id, actorName);
+        return notify(v.msg, v.success ? 'success' : 'error');
+      }
+      if (busy) return;
+      const reason = requireReason(`Approve ${r.kind.toLowerCase()} ${r.id}, ${r.memberName}, UGX ${r.amount.toLocaleString()}`);
+      setBusy(r.id);
+      const res = await database.approvePayment(r.id);
+      setBusy('');
+      if (res.success) { holdReason(reason); SaccoFarmStore.paymentApproved(r); }
       notify(res.msg, res.success ? 'success' : 'error');
     });
 
@@ -86,8 +95,8 @@ export default function PaymentRequestQueue({ role, actorName, onNotify, guard }
         {actions && (
           <div className="flex justify-end gap-1.5">
             <button onClick={() => reject(r)} className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-[11px] font-bold">Reject</button>
-            <button onClick={() => approve(r)} className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md">
-              {role === 'ACCOUNTANT' ? 'Verify' : 'Approve & Post'}
+            <button onClick={() => approve(r)} disabled={busy === r.id} className="disabled:opacity-60 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md">
+              {role === 'ACCOUNTANT' ? 'Verify' : busy === r.id ? 'Posting…' : 'Approve & Post'}
             </button>
           </div>
         )}

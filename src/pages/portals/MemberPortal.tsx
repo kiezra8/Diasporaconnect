@@ -1771,9 +1771,8 @@ export default function MemberPortal() {
                   <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 mb-1">Email Address</label>
                   <input
                     type="email"
-                    required
+                    disabled
                     value={editEmail}
-                    onChange={(e) => setEditEmail(e.target.value)}
                     className="w-full bg-slate-50 dark:bg-slate-950 border-2 border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
                   />
                 </div>
@@ -1882,9 +1881,8 @@ export default function MemberPortal() {
                 <label className="block font-bold text-slate-800 dark:text-slate-200 mb-1">Email Address</label>
                 <input
                   type="email"
-                  required
+                  disabled
                   value={editEmail}
-                  onChange={(e) => setEditEmail(e.target.value)}
                   className="w-full bg-slate-50 dark:bg-slate-950 border-2 border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
                 />
               </div>

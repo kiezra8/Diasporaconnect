@@ -222,29 +222,43 @@ async function pushKey(key: string) {
   const writer = WRITER_ROLES.includes(role);
   let denied = false;
   try {
-    for (let i = 0; i < changed.length; i += 100) {
-      const chunk = changed.slice(i, i + 100);
-      if (writer || cfg.appendOnly) {
-        const { error } = await supabase.from(cfg.table)
-          .upsert(chunk.map(c => ({ id: c.id, data: c.data })), { onConflict: 'id', ignoreDuplicates: !!cfg.appendOnly });
-        if (error) { if (isDenied(error)) { denied = true; break; } throw error; }
-        chunk.forEach(c => { known[c.id] = c.h; });
-      } else {
-        // members: change their own existing records, add new requests
+    // Changes to existing records are plain updates and new records plain inserts. (Never "insert or
+    // update": the database would check the rules for NEW records first and refuse approvals.)
+    const refused = () => { denied = true; isDenied({ code: '42501' }); };
+    const saveOne = async (c: { id: string; data: Row; h: string }) => {
+      const { data, error } = await supabase.from(cfg.table).update({ data: c.data }).eq('id', c.id).select('id');
+      if (error) { if (isDenied(error)) { denied = true; return; } throw error; }
+      if (!data?.length) { refused(); return; } // the access rules hid it, or it was deleted by someone else
+      known[c.id] = c.h;
+    };
+    const fresh = changed.filter(c => cfg.appendOnly || !(c.id in known));
+    for (let i = 0; i < fresh.length; i += 100) {
+      const chunk = fresh.slice(i, i + 100);
+      const rows = chunk.map(c => ({ id: c.id, data: c.data }));
+      const { error } = cfg.appendOnly
+        ? await supabase.from(cfg.table).upsert(rows, { onConflict: 'id', ignoreDuplicates: true })
+        : await supabase.from(cfg.table).insert(rows);
+      if (error?.code === '23505' && !cfg.appendOnly) {
+        // some of them already exist: one by one
         for (const c of chunk) {
-          const { error } = c.id in known
-            ? await supabase.from(cfg.table).update({ data: c.data }).eq('id', c.id)
-            : await supabase.from(cfg.table).insert({ id: c.id, data: c.data });
-          if (error) { if (isDenied(error) || error.code === '23505') { denied = true; continue; } throw error; }
-          known[c.id] = c.h;
+          const one = await supabase.from(cfg.table).insert({ id: c.id, data: c.data });
+          if (!one.error) known[c.id] = c.h;
+          else if (one.error.code === '23505' && writer) await saveOne(c);
+          else if (one.error.code === '23505' || isDenied(one.error)) denied = true;
+          else throw one.error;
         }
+        continue;
       }
+      if (error) { if (isDenied(error)) { denied = true; break; } throw error; }
+      chunk.forEach(c => { known[c.id] = c.h; });
     }
+    if (!cfg.appendOnly) await mapLimit(changed.filter(c => c.id in known && known[c.id] !== c.h), 6, saveOne);
     if (!denied && removed.length) {
       for (let i = 0; i < removed.length; i += 100) {
         const ids = removed.slice(i, i + 100);
-        const { error } = await supabase.from(cfg.table).delete().in('id', ids);
+        const { data, error } = await supabase.from(cfg.table).delete().in('id', ids).select('id');
         if (error) { if (isDenied(error)) { denied = true; break; } throw error; }
+        if ((data || []).length < ids.length) { refused(); break; }
         ids.forEach(id => { delete known[id]; });
       }
     }
@@ -492,6 +506,10 @@ export const database = {
     return true;
   },
 
+  /** The database checks the order, credits the member and posts the ledger in one step. */
+  approvePayment: (id: string) => approveRpc('approve_payment', id, [STORAGE_KEYS.PAYMENT_REQUESTS, STORAGE_KEYS.MEMBERS, STORAGE_KEYS.TRANSACTIONS]),
+  approveShareConversion: (id: string) => approveRpc('approve_share_conversion', id, [STORAGE_KEYS.SHARE_CONVERSIONS, STORAGE_KEYS.MEMBERS, STORAGE_KEYS.TRANSACTIONS]),
+
   async flushSms(): Promise<number> {
     let sent = 0;
     const since = new Date(Date.now() - 7 * 86400000).toISOString();
@@ -518,6 +536,17 @@ export const database = {
     return data;
   },
 };
+
+async function approveRpc(fn: string, id: string, keys: string[]): Promise<{ success: boolean; msg: string }> {
+  if (!active) return { success: false, msg: 'Approving needs an internet connection.' };
+  try {
+    await flushAll();
+    const { data, error } = await supabase.rpc(fn, { p_id: id });
+    if (error) return { success: false, msg: error.code === 'PGRST202' ? 'Run the latest supabase/schema.sql in Supabase first.' : error.message };
+    for (const k of keys) { const cfg = BY_KEY.get(k)!; await pullTable(cfg, true).catch(() => {}); }
+    return { success: true, msg: String(data || 'Approved.') };
+  } catch { return { success: false, msg: 'No internet. Nothing was approved.' }; }
+}
 
 async function api(path: string, init: RequestInit = {}, timeoutMs = 20000): Promise<Response> {
   const t = await accessToken();

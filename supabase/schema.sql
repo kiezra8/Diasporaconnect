@@ -93,7 +93,7 @@ $$;
 
 create or replace function public.my_member_id() returns text
 language sql stable security definer set search_path = public as $$
-  select member_id from public.profiles where id = auth.uid() and active and public.two_step_ok()
+  select p.member_id from public.profiles p where p.id = auth.uid() and p.active and public.two_step_ok()
 $$;
 
 create or replace function public.is_staff() returns boolean
@@ -570,6 +570,17 @@ language sql stable security definer set search_path = public as $$
   select public.has_task('payment_instructions')
 $$;
 
+-- Staff who work with the SACCO. Farm staff see the farm only, unless the Admin gives them a SACCO task.
+create or replace function public.sacco_staff() returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.is_staff() and (coalesce(public.my_role() <> 'FARM_WORKER', false) or public.sacco_records())
+$$;
+-- ID documents: only the people who review them
+create or replace function public.kyc_desk() returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.has_any_task(array['kyc_review','member_registration'])
+$$;
+
 create or replace function public.is_approved_member() returns boolean
 language sql stable security definer set search_path = public as $$
   select public.my_member_id() is not null
@@ -707,19 +718,68 @@ begin
     return new;
   end if;
   new.data := old.data || jsonb_strip_nulls(jsonb_build_object(
-    'name', new.data->'name', 'phone', new.data->'phone', 'email', new.data->'email', 'avatar', new.data->'avatar'));
+    'name', new.data->'name', 'phone', new.data->'phone', 'avatar', new.data->'avatar'));
   return new;
 end $$;
 drop trigger if exists guard_member_self_edit on public.members;
 create trigger guard_member_self_edit before update on public.members
   for each row execute function public.guard_member_self_edit();
 
--- Savings, shares and monthly contributions change only through money tasks
+-- The email decides which login owns a member record, and the status decides who may sign in:
+-- only the Admin changes them, and one email belongs to one member.
+create or replace function public.guard_member_identity() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare e text := lower(trim(coalesce(new.data->>'email', ''))); k text;
+begin
+  if auth.uid() is null or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
+  if tg_op = 'UPDATE' then
+    new.id := old.id;
+    foreach k in array array['id','memberId'] loop
+      new.data := case when old.data ? k then jsonb_set(new.data, array[k], old.data->k) else new.data - k end;
+    end loop;
+    if not public.is_admin() then
+      foreach k in array array['email','status'] loop
+        new.data := case when old.data ? k then jsonb_set(new.data, array[k], old.data->k) else new.data - k end;
+      end loop;
+      return new;
+    end if;
+    if e = lower(trim(coalesce(old.data->>'email', ''))) then return new; end if;
+  end if;
+  if e <> '' and exists (select 1 from public.members m where m.email = e and m.id <> new.id) then
+    raise exception 'Another member already has the email %.', e;
+  end if;
+  return new;
+end $$;
+drop trigger if exists guard_member_identity on public.members;
+create trigger guard_member_identity before insert or update on public.members
+  for each row execute function public.guard_member_identity();
+
+-- A suspended or deleted member cannot use their login
+create or replace function public.member_access() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare mid text; ok boolean;
+begin
+  if tg_op = 'DELETE' then mid := old.member_id; ok := false;
+  else
+    if tg_op = 'UPDATE' and new.status is not distinct from old.status then return new; end if;
+    mid := new.member_id; ok := coalesce(new.status, 'ACTIVE') <> 'SUSPENDED';
+  end if;
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.profiles set active = ok where member_id = mid and role = 'MEMBER' and active is distinct from ok;
+  perform set_config('app.bypass_guard', 'off', true);
+  return coalesce(new, old);
+end $$;
+drop trigger if exists member_access on public.members;
+create trigger member_access after update or delete on public.members for each row execute function public.member_access();
+update public.profiles p set active = false
+  from public.members m where m.member_id = p.member_id and p.role = 'MEMBER' and p.active and m.status = 'SUSPENDED';
+
+-- Savings, shares and monthly contributions change only through an approved order (below), a dividend, or the Admin
 create or replace function public.guard_member_money() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare k text;
 begin
-  if auth.uid() is null or public.sacco_finance() then return new; end if;
+  if auth.uid() is null or public.is_admin() or public.has_task('dividends') or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
   foreach k in array array['savings','shares','sharesValue','total','withdrawable','adminFee',
                            'jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec']
   loop
@@ -797,14 +857,20 @@ create trigger guard_kyc_review before insert or update on public.kyc_submission
 -- Filled in only by the chat (payment details sent, transaction ID, payout, receipt); a save from
 -- anywhere else keeps what the chat recorded.
 create or replace function public.keep_chat_fields() returns trigger
-language plpgsql as $$
+language plpgsql security definer set search_path = public as $$
 declare k text;
 begin
   if auth.uid() is null or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
-  foreach k in array array['payTo','payToBy','tid','tidAt','payoutTid','payoutAt','payoutBy','receivedAt'] loop
+  foreach k in array array['payTo','payToBy','tid','tidAt','payoutTid','payoutAt','payoutBy','receivedAt','verifiedUid','postedTransactionId'] loop
     if tg_op = 'UPDATE' and old.data ? k then new.data := jsonb_set(new.data, array[k], old.data->k);
     else new.data := new.data - k; end if;
   end loop;
+  -- what was ordered never changes after it is sent (the member may still correct it before payment is arranged)
+  if tg_op = 'UPDATE' and (public.is_staff() or old.data->>'status' <> 'PENDING_VERIFICATION') then
+    foreach k in array array['id','memberId','memberName','kind','purpose','purposeLabel','month','shareCount','amount','method','destination','notes','submittedAt'] loop
+      new.data := case when old.data ? k then jsonb_set(new.data, array[k], old.data->k) else new.data - k end;
+    end loop;
+  end if;
   if tg_op = 'UPDATE' and old.data ? 'viaChat' then new.data := jsonb_set(new.data, '{viaChat}', old.data->'viaChat'); end if;
   if tg_op = 'UPDATE' and old.data ? 'tid' and old.data ? 'reference' then new.data := jsonb_set(new.data, '{reference}', old.data->'reference'); end if;
   return new;
@@ -819,32 +885,41 @@ language plpgsql security definer set search_path = public as $$
 declare
   was text := case when tg_op = 'UPDATE' then old.data->>'status' end;
   now_status text := new.data->>'status';
+  amt numeric := public.jnum(new.data->>'amount');
+  mid text := coalesce(new.member_id, new.data->>'memberId');
 begin
-  if auth.uid() is null or now_status is not distinct from was then return new; end if;
+  if auth.uid() is null or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
+  -- a withdrawal (with the member's other open ones) can never be more than they may withdraw
+  if new.data->>'kind' = 'WITHDRAWAL' and (tg_op = 'INSERT' or now_status = 'VERIFIED_AWAITING_ADMIN') and now_status is distinct from was then
+    if coalesce(amt, 0) <= 0 or amt + coalesce((select sum(o.amount) from public.payment_requests o where o.member_id = mid and o.kind = 'WITHDRAWAL'
+         and o.status in ('PENDING_VERIFICATION', 'VERIFIED_AWAITING_ADMIN') and o.id <> new.id), 0)
+       > coalesce((select public.jnum(m.data->>'withdrawable') from public.members m where m.member_id = mid), 0) then
+      raise exception 'This is more than the member can withdraw (including orders already waiting).';
+    end if;
+  end if;
+  if now_status is not distinct from was then return new; end if;
   if now_status in ('VERIFIED_AWAITING_ADMIN', 'APPROVED', 'REJECTED') and public.is_own_member(coalesce(new.member_id, new.data->>'memberId')) then
     raise exception 'You cannot verify or approve your own request. Another officer must do it.';
   end if;
   if now_status = 'VERIFIED_AWAITING_ADMIN' then
-    if not public.has_task('verify_payments') then
+    -- money received at the office is entered already checked, and still needs the Admin's approval
+    if not (public.has_task('verify_payments') or (tg_op = 'INSERT' and new.data->>'kind' = 'DEPOSIT' and public.has_task('record_income'))) then
       raise exception 'Only the person assigned "Verify member payments" can verify this request.';
     end if;
+    if coalesce(amt, 0) <= 0 then raise exception 'The amount must be more than zero.'; end if;
+    new.data := new.data || jsonb_build_object('verifiedUid', auth.uid());
     if coalesce(public.jbool(new.data->>'viaChat'), false) and new.data->>'kind' = 'DEPOSIT' and coalesce(new.data->>'tid', '') = '' then
       raise exception 'The member has not sent the transaction ID in the chat yet.';
     end if;
   elsif now_status = 'APPROVED' then
-    if not public.has_task('approve_payments') then
-      raise exception 'Only the person assigned "Approve member payments" can approve this request.';
-    end if;
-    if coalesce(was, '') <> 'VERIFIED_AWAITING_ADMIN'
-       and not (coalesce(was, '') = 'PENDING_VERIFICATION' and public.has_task('verify_payments') and new.data->>'verifiedBy' is not null) then
-      raise exception 'A request must be verified before it is approved.';
-    end if;
+    raise exception 'Payments are approved with the Approve button, which posts the money at the same time.';
   elsif now_status = 'REJECTED' then
+    if was = 'APPROVED' then raise exception 'An approved payment cannot be rejected.'; end if;
     if not (public.has_task('verify_payments') or public.has_task('approve_payments')) then
       raise exception 'You are not allowed to reject payment requests.';
     end if;
-  elsif tg_op = 'UPDATE' and was in ('APPROVED', 'REJECTED') and not public.is_admin() then
-    raise exception 'A finished request cannot be reopened.';
+  elsif tg_op = 'UPDATE' then
+    raise exception 'A request cannot be moved back.';
   elsif tg_op = 'INSERT' and now_status is distinct from 'PENDING_VERIFICATION' then
     raise exception 'New requests must start as pending.';
   end if;
@@ -863,24 +938,219 @@ declare
   acc_now boolean := coalesce(public.jbool(new.data->>'accountantApproved'), false);
   adm_now boolean := coalesce(public.jbool(new.data->>'adminApproved'), false);
 begin
-  if auth.uid() is null then return new; end if;
+  if auth.uid() is null or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
   if ((acc_now and not acc_was) or (adm_now and not adm_was)) and public.is_own_member(coalesce(new.member_id, new.data->>'memberId')) then
     raise exception 'You cannot approve your own share conversion. Another officer must do it.';
   end if;
   if acc_now and not acc_was and not public.has_task('verify_payments') then
     raise exception 'Only the person assigned "Verify member payments" can check share conversions.';
   end if;
-  if adm_now and not adm_was and not public.has_task('approve_payments') then
-    raise exception 'Only the person assigned "Approve member payments" can approve share conversions.';
+  if (adm_now and not adm_was) or (new.data->>'status' = 'APPROVED' and (tg_op = 'INSERT' or old.data->>'status' is distinct from 'APPROVED')) then
+    raise exception 'Share conversions are approved with the Approve button, after the Accountant check.';
   end if;
-  if new.data->>'status' = 'APPROVED' and (tg_op = 'INSERT' or old.data->>'status' is distinct from 'APPROVED') and not (acc_now and adm_now) then
-    raise exception 'A share conversion needs both the Accountant check and the Admin approval.';
+  if tg_op = 'UPDATE' then
+    if old.data->>'status' <> 'PENDING' and new.data->>'status' is distinct from old.data->>'status' then
+      raise exception 'A finished share conversion cannot be changed.';
+    end if;
+    new.data := new.data || jsonb_strip_nulls(jsonb_build_object('id', old.data->'id', 'memberId', old.data->'memberId', 'memberName', old.data->'memberName',
+      'shareCount', old.data->'shareCount', 'amount', old.data->'amount', 'date', old.data->'date'));
   end if;
+  new.data := new.data - 'accountantUid';
+  if acc_now then new.data := new.data || jsonb_build_object('accountantUid', case when acc_was then old.data->>'accountantUid' else auth.uid()::text end); end if;
   return new;
 end $$;
 drop trigger if exists guard_share_conversion on public.share_conversions;
 create trigger guard_share_conversion before insert or update on public.share_conversions
   for each row execute function public.guard_share_conversion();
+
+-- The ledger: after an entry is posted, only "banked" can change (the Admin corrects; the farm keeps its own entries)
+create or replace function public.guard_ledger() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare k text;
+begin
+  if auth.uid() is null or public.is_admin() or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
+  if public.farm_writer() and old.data->>'reference' ~ '^(MLK|VET|FEED|FD-PUR)-' then return new; end if;
+  foreach k in array array['id','date','type','source','category','amount','description','reference','debitAccount','creditAccount','memberId','payee','recordedBy'] loop
+    new.data := case when old.data ? k then jsonb_set(new.data, array[k], old.data->k) else new.data - k end;
+  end loop;
+  return new;
+end $$;
+drop trigger if exists guard_ledger on public.transactions;
+create trigger guard_ledger before update on public.transactions for each row execute function public.guard_ledger();
+
+-- Nobody works on their own loan
+create or replace function public.guard_own_loan() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is not null and public.is_own_member(coalesce(new.member_id, new.data->>'memberId')) and public.is_staff() then
+    raise exception 'You cannot work on your own loan. Another officer must do it.';
+  end if;
+  return new;
+end $$;
+drop trigger if exists guard_own_loan on public.loans;
+create trigger guard_own_loan before insert or update on public.loans for each row execute function public.guard_own_loan();
+
+-- Flood protection: how many new rows one login may add per hour (member limit, staff limit)
+create or replace function public.limit_rate() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare n bigint; cap bigint;
+begin
+  if auth.uid() is null or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
+  cap := (case when public.is_staff() then tg_argv[2] else tg_argv[1] end)::bigint;
+  perform pg_advisory_xact_lock(hashtext(tg_table_name || auth.uid()::text));
+  execute format('select count(*) from public.%I where %I = $1 and created_at > now() - interval ''1 hour''', tg_table_name, tg_argv[0]) into n using auth.uid();
+  if n >= cap then raise exception 'Too many in a short time. Please wait a while and try again.'; end if;
+  if tg_table_name = 'payment_requests' and not public.is_staff()
+     and (select count(*) from public.payment_requests where member_id = public.my_member_id() and status = 'PENDING_VERIFICATION') >= 5 then
+    raise exception 'You already have 5 orders waiting.';
+  end if;
+  if tg_table_name = 'kyc_submissions' and not public.is_staff()
+     and exists (select 1 from public.kyc_submissions where member_id = public.my_member_id() and status = 'PENDING') then
+    raise exception 'Your KYC is already under review.';
+  end if;
+  return new;
+end $$;
+do $$
+declare r record;
+begin
+  for r in select * from (values ('chat_messages','updated_by',120,1500), ('payment_requests','updated_by',20,600), ('kyc_submissions','updated_by',5,200),
+                                 ('share_conversions','updated_by',10,100), ('audit_log','user_id',300,5000)) v(t, c, m, st) loop
+    execute format('create index if not exists %I on public.%I (%I, created_at)', r.t || '_rate_idx', r.t, r.c);
+    execute format('drop trigger if exists a0_limit_rate on public.%I', r.t);
+    execute format('create trigger a0_limit_rate before insert on public.%I for each row execute function public.limit_rate(%L, %L, %L)', r.t, r.c, r.m, r.st);
+  end loop;
+end $$;
+
+-- ── Approving money: checked, credited and posted to the ledger together, or not at all ──
+create or replace function public.member_totals(d jsonb) returns jsonb
+language plpgsql stable set search_path = public as $$
+declare total numeric := 0; k text; fee numeric; sav numeric; sh numeric; par numeric;
+begin
+  foreach k in array array['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'] loop
+    total := total + coalesce(public.jnum(d->>k), 0);
+  end loop;
+  fee := coalesce(nullif(public.jnum(d->>'adminFee'), 0), 50000);
+  sav := greatest(0, total - fee);
+  sh := coalesce(public.jnum(d->>'shares'), 0);
+  select coalesce(public.jnum(value #>> '{}'), 0) into par from public.app_settings where key = 'share_par_value';
+  return d || jsonb_build_object('total', total, 'adminFee', fee, 'savings', sav, 'shares', sh,
+    'sharesValue', sh * coalesce(par, 0), 'withdrawable', round(sav * 0.9));
+end $$;
+
+-- takes an amount from the member's latest months first
+create or replace function public.member_take(d jsonb, p_amount numeric) returns jsonb
+language plpgsql immutable set search_path = public as $$
+declare k text; cur numeric; left_ numeric := p_amount; t numeric;
+begin
+  foreach k in array array['dec','nov','oct','sep','aug','jul','jun','may','apr','mar','feb','jan'] loop
+    cur := coalesce(public.jnum(d->>k), 0);
+    t := least(cur, left_);
+    if t > 0 then d := jsonb_set(d, array[k], to_jsonb(cur - t)); left_ := left_ - t; end if;
+  end loop;
+  if left_ > 0 then raise exception 'Not enough savings.'; end if;
+  return d;
+end $$;
+
+create or replace function public.approve_payment(p_id text) returns text
+language plpgsql security definer set search_path = public as $$
+declare
+  r record; m record; d jsonb; amt numeric; par numeric; cnt numeric; mon text; who text; me text;
+  is_bank boolean; cat text; descr text; today date := (now() at time zone 'Africa/Kampala')::date; txid text := 'TX-' || p_id;
+begin
+  if not public.has_task('approve_payments') then raise exception 'Only the person assigned "Approve member payments" can approve this request.'; end if;
+  select * into r from public.payment_requests where id = p_id for update;
+  if not found then raise exception 'Request not found.'; end if;
+  if r.status <> 'VERIFIED_AWAITING_ADMIN' then raise exception 'This request is not waiting for approval.'; end if;
+  if public.is_own_member(r.member_id) then raise exception 'You cannot verify or approve your own request. Another officer must do it.'; end if;
+  if r.data->>'verifiedUid' = auth.uid()::text then raise exception 'You verified this request. A different person must approve it.'; end if;
+  select * into m from public.members where member_id = r.member_id for update;
+  if not found then raise exception 'Member not found.'; end if;
+  amt := public.jnum(r.data->>'amount');
+  if coalesce(amt, 0) <= 0 then raise exception 'The amount must be more than zero.'; end if;
+  select coalesce(nullif(full_name, ''), email) into me from public.profiles where id = auth.uid();
+  d := m.data;
+  who := (d->>'name') || ' (' || r.member_id || ')';
+  is_bank := coalesce(r.data->>'method', '') ~* 'bank';
+  if r.kind = 'WITHDRAWAL' then
+    if amt > coalesce(public.jnum(d->>'withdrawable'), 0) then raise exception 'This is more than the member can withdraw.'; end if;
+    d := public.member_take(d, amt);
+    cat := 'Member Savings Withdrawal: ' || who;
+    descr := 'Savings withdrawal. Ref: ' || coalesce(r.data->>'reference', p_id);
+  elsif r.kind = 'DEPOSIT' then
+    if r.purpose = 'shares' then
+      select public.jnum(value #>> '{}') into par from public.app_settings where key = 'share_par_value';
+      if coalesce(par, 0) <= 0 then raise exception 'The share price has not been set yet. The Admin sets it in Settings.'; end if;
+      cnt := floor(amt / par);
+      if cnt < 1 then raise exception 'The amount is below the price of one share.'; end if;
+      d := jsonb_set(d, '{shares}', to_jsonb(coalesce(public.jnum(d->>'shares'), 0) + cnt));
+      cat := 'Share Capital Purchase: ' || who;
+      descr := 'Purchased ' || cnt || ' share(s) @ UGX ' || par || '. Ref: ' || coalesce(r.data->>'reference', p_id);
+    elsif r.purpose = 'savings' then
+      mon := lower(coalesce(r.data->>'month', ''));
+      if mon not in ('jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec') then mon := lower(to_char(today, 'Mon')); end if;
+      d := jsonb_set(d, array[mon], to_jsonb(coalesce(public.jnum(d->>mon), 0) + amt));
+      cat := 'Member Savings: ' || who;
+      descr := 'Monthly savings for ' || upper(mon) || '. Ref: ' || coalesce(r.data->>'reference', p_id);
+    else
+      cat := coalesce(r.data->>'purposeLabel', 'Member deposit') || ': ' || who;
+      descr := cat || '. Ref: ' || coalesce(r.data->>'reference', p_id);
+    end if;
+  else raise exception 'Unknown request.';
+  end if;
+
+  perform set_config('app.bypass_guard', 'on', true);
+  if r.kind = 'WITHDRAWAL' or r.purpose in ('shares', 'savings') then
+    update public.members set data = public.member_totals(d) where id = m.id;
+  end if;
+  perform set_config('app.bypass_guard', 'on', true);
+  insert into public.transactions (id, data) values (txid, jsonb_build_object('id', txid, 'memberId', r.member_id, 'date', to_char(today, 'YYYY-MM-DD'),
+    'type', case when r.kind = 'DEPOSIT' then 'Income' else 'Expense' end, 'source', case when is_bank then 'Bank' else 'Petty Cash' end,
+    'category', cat, 'amount', amt, 'description', descr || ' (' || coalesce(r.data->>'method', '') || ')',
+    'reference', coalesce(r.data->>'reference', p_id), 'isBanked', is_bank, 'recordedBy', me));
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.payment_requests set data = data || jsonb_build_object('status', 'APPROVED', 'approvedBy', me,
+    'approvedAt', to_char(now() at time zone 'Africa/Kampala', 'DD/MM/YYYY, HH24:MI'), 'postedTransactionId', txid)
+    || case when r.kind = 'DEPOSIT' and r.purpose = 'shares' then jsonb_build_object('shareCount', cnt) else '{}'::jsonb end where id = p_id;
+  perform set_config('app.bypass_guard', 'off', true);
+  return p_id || ' approved and posted to the ledger.';
+end $$;
+
+create or replace function public.approve_share_conversion(p_id text) returns text
+language plpgsql security definer set search_path = public as $$
+declare r record; m record; d jsonb; par numeric; cnt numeric; cost numeric; me text; txid text := 'TX-' || p_id;
+begin
+  if not public.has_task('approve_payments') then raise exception 'Only the person assigned "Approve member payments" can approve share conversions.'; end if;
+  select * into r from public.share_conversions where id = p_id for update;
+  if not found then raise exception 'Request not found.'; end if;
+  if r.data->>'status' <> 'PENDING' then raise exception 'This request is already finished.'; end if;
+  if not coalesce(public.jbool(r.data->>'accountantApproved'), false) then raise exception 'The Accountant must check this request first.'; end if;
+  if public.is_own_member(r.member_id) then raise exception 'You cannot approve your own share conversion. Another officer must do it.'; end if;
+  if r.data->>'accountantUid' = auth.uid()::text then raise exception 'You checked this request. A different person must approve it.'; end if;
+  select * into m from public.members where member_id = r.member_id for update;
+  if not found then raise exception 'Member not found.'; end if;
+  select public.jnum(value #>> '{}') into par from public.app_settings where key = 'share_par_value';
+  cnt := public.jnum(r.data->>'shareCount');
+  if coalesce(par, 0) <= 0 then raise exception 'The share price has not been set yet. The Admin sets it in Settings.'; end if;
+  if coalesce(cnt, 0) <= 0 or cnt <> floor(cnt) then raise exception 'The number of shares is not valid.'; end if;
+  cost := cnt * par;
+  if cost is distinct from public.jnum(r.data->>'amount') then raise exception 'The share price has changed. Reject this request so the member can send a new one.'; end if;
+  if cost > coalesce(public.jnum(m.data->>'savings'), 0) then raise exception 'Not enough savings.'; end if;
+  d := public.member_take(m.data, cost);
+  d := jsonb_set(d, '{shares}', to_jsonb(coalesce(public.jnum(d->>'shares'), 0) + cnt));
+  select coalesce(nullif(full_name, ''), email) into me from public.profiles where id = auth.uid();
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.members set data = public.member_totals(d) where id = m.id;
+  perform set_config('app.bypass_guard', 'on', true);
+  insert into public.transactions (id, data) values (txid, jsonb_build_object('id', txid, 'memberId', r.member_id, 'date', to_char(now() at time zone 'Africa/Kampala', 'YYYY-MM-DD'),
+    'type', 'Journal', 'source', 'Bank', 'debitAccount', '3010 — Member Savings', 'creditAccount', '3020 — Share Capital',
+    'category', 'Share Conversion: ' || (d->>'name'), 'amount', cost, 'description', 'Converted savings to ' || cnt || ' share(s) for ' || (d->>'name') || ' (' || r.member_id || ').',
+    'reference', p_id, 'isBanked', true, 'recordedBy', me));
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.share_conversions set data = data || jsonb_build_object('status', 'APPROVED', 'adminApproved', true, 'adminApprovedBy', me,
+    'adminApprovedAt', to_char(now() at time zone 'Africa/Kampala', 'DD/MM/YYYY, HH24:MI')) where id = p_id;
+  perform set_config('app.bypass_guard', 'off', true);
+  return p_id || ' approved: ' || cnt || ' share(s) credited.';
+end $$;
 
 -- Membership applications: Secretary vetting + Admin approval; applicants change only contact details
 create or replace function public.guard_application() returns trigger
@@ -969,6 +1239,10 @@ begin
   end if;
   if k in ('text', 'payment_details', 'payout', 'tid') and length(trim(coalesce(new.data->>'text', ''))) < 1 then
     raise exception 'The message is empty.';
+  end if;
+  if k = 'text' and not as_member and not public.pay_desk()
+     and regexp_replace(new.data->>'text', '[ .()+-]', '', 'g') ~ '[0-9]{7,}' then
+    raise exception 'Only the Admin (or the person the Admin assigns) can send payment numbers.';
   end if;
   if k = 'payment_details' and (r->>'kind' <> 'DEPOSIT' or r->>'status' <> 'PENDING_VERIFICATION') then
     raise exception 'Payment details can only be sent for a deposit that is waiting.';
@@ -1103,7 +1377,8 @@ begin
   if m is not null then
     perform set_config('app.bypass_guard', 'on', true);
     -- already in the SACCO's records (added by the Admin or Secretary): no KYC
-    update public.profiles set member_id = m, kyc_exempt = true where id = p_user;
+    update public.profiles set member_id = m, kyc_exempt = true,
+           active = active and not exists (select 1 from public.members x where x.member_id = m and x.status = 'SUSPENDED') where id = p_user;
     perform set_config('app.bypass_guard', 'off', true);
   end if;
 end $$;
@@ -1236,7 +1511,10 @@ declare
   app_id text;
 begin
   if p_application is null or jsonb_typeof(p_application) <> 'object' then raise exception 'Invalid application'; end if;
-  if octet_length(p_application::text) > 6000000 then raise exception 'The photos are too large. Use smaller images.'; end if;
+  if octet_length(p_application::text) > 3000000 then raise exception 'The photos are too large. Use smaller images.'; end if;
+  if (select count(*) from public.member_applications where created_at > now() - interval '1 hour') >= 300 then
+    raise exception 'Too many applications right now. Please try again in an hour.';
+  end if;
   app := regexp_replace(p_application::text, '[<>]', '', 'g')::jsonb;
   k := case when jsonb_typeof(app->'kyc') = 'object' then app->'kyc' else '{}'::jsonb end;
 
@@ -1363,11 +1641,15 @@ do $$
 declare t text;
 begin
   -- reading: a member sees only their own rows; staff see everything
-  foreach t in array array['members','kyc_submissions','payment_requests','share_conversions','loans','transactions','investors','mobile_money_payments']
+  foreach t in array array['members','payment_requests','share_conversions','loans','transactions','investors','mobile_money_payments']
   loop
-    execute format('create policy %1$s_read on public.%1$I for select to authenticated using ((select public.is_staff()) or member_id = (select public.my_member_id()))', t);
+    execute format('create policy %1$s_read on public.%1$I for select to authenticated using ((select public.sacco_staff()) or member_id = (select public.my_member_id()))', t);
   end loop;
-  foreach t in array array['dividends','period_closes','sms_messages','staff','task_assignments']
+  foreach t in array array['dividends','sms_messages']
+  loop
+    execute format('create policy %1$s_read on public.%1$I for select to authenticated using ((select public.sacco_staff()))', t);
+  end loop;
+  foreach t in array array['period_closes','staff','task_assignments']
   loop
     execute format('create policy %1$s_read on public.%1$I for select to authenticated using ((select public.is_staff()))', t);
   end loop;
@@ -1376,18 +1658,30 @@ begin
     execute format('create policy %1$s_read on public.%1$I for select to authenticated using ((select public.is_staff()) or (select public.is_approved_member()))', t);
   end loop;
 
+  -- ID documents
+  create policy kyc_read on public.kyc_submissions for select to authenticated
+    using ((select public.kyc_desk()) or member_id = (select public.my_member_id()));
+  create policy kyc_write_ins on public.kyc_submissions for insert to authenticated with check ((select public.kyc_desk()));
+  create policy kyc_write_upd on public.kyc_submissions for update to authenticated using ((select public.kyc_desk())) with check ((select public.kyc_desk()));
+  create policy kyc_write_del on public.kyc_submissions for delete to authenticated using ((select public.is_admin()));
+  -- the farm posts and sees only its own ledger entries
+  create policy transactions_farm_read on public.transactions for select to authenticated
+    using ((select public.farm_writer()) and member_id is null
+           and (reference like 'MLK-%' or reference like 'VET-%' or reference like 'FEED-%' or reference like 'FD-PUR-%'));
+
   -- writing, by area of work
-  foreach t in array array['members','kyc_submissions','sms_messages']
+  foreach t in array array['members','sms_messages']
   loop
-    execute format('create policy %1$s_write_ins on public.%1$I for insert to authenticated with check ((select public.sacco_records()))', t);
+    execute format('create policy %1$s_write_ins on public.%1$I for insert to authenticated with check ((select public.%2$s))', t,
+      case when t = 'members' then 'kyc_desk()' else 'sacco_records()' end);
     execute format('create policy %1$s_write_upd on public.%1$I for update to authenticated using ((select public.sacco_records())) with check ((select public.sacco_records()))', t);
-    execute format('create policy %1$s_write_del on public.%1$I for delete to authenticated using ((select public.sacco_finance()) or (select public.is_admin()))', t);
+    execute format('create policy %1$s_write_del on public.%1$I for delete to authenticated using ((select public.is_admin()))', t);
   end loop;
   foreach t in array array['payment_requests','share_conversions','loans','investors','transactions']
   loop
     execute format('create policy %1$s_write_ins on public.%1$I for insert to authenticated with check ((select public.sacco_finance()))', t);
     execute format('create policy %1$s_write_upd on public.%1$I for update to authenticated using ((select public.sacco_finance())) with check ((select public.sacco_finance()))', t);
-    execute format('create policy %1$s_write_del on public.%1$I for delete to authenticated using ((select public.sacco_finance()))', t);
+    execute format('create policy %1$s_write_del on public.%1$I for delete to authenticated using ((select public.is_admin()))', t);
   end loop;
   foreach t in array array['cattle','milk_logs','cow_milk_records','health_records','breeding_records','feed_inventory']
   loop
@@ -1441,12 +1735,12 @@ create policy share_conversions_member_insert on public.share_conversions for in
 
 -- Applications: the applicant sees their own; staff with member tasks manage them
 create policy member_applications_read on public.member_applications for select to authenticated
-  using ((select public.is_staff()) or user_id = (select auth.uid()));
+  using ((select public.kyc_desk()) or user_id = (select auth.uid()));
 create policy member_applications_staff_insert on public.member_applications for insert to authenticated
-  with check ((select public.sacco_records()));
+  with check ((select public.kyc_desk()));
 create policy member_applications_update on public.member_applications for update to authenticated
-  using ((select public.sacco_records()) or user_id = (select auth.uid()))
-  with check ((select public.sacco_records()) or user_id = (select auth.uid()));
+  using ((select public.kyc_desk()) or user_id = (select auth.uid()))
+  with check ((select public.kyc_desk()) or user_id = (select auth.uid()));
 create policy member_applications_admin_delete on public.member_applications for delete to authenticated
   using ((select public.is_admin()));
 
@@ -1460,7 +1754,8 @@ create policy chat_insert on public.chat_messages for insert to authenticated
               or (request_id is not null and (select public.pay_desk())));
 
 -- Audit trail: everyone signed in adds entries (stamped with their real identity) and sees their own; Admin and Board see all
-create policy audit_insert on public.audit_log for insert to authenticated with check (true);
+create policy audit_insert on public.audit_log for insert to authenticated
+  with check ((select public.is_staff()) or (select public.my_member_id()) is not null);
 create policy audit_read on public.audit_log for select to authenticated
   using ((select public.my_role()) in ('ADMIN', 'BOARD_MEMBER') or user_id = (select auth.uid()));
 
@@ -1477,6 +1772,12 @@ revoke execute on function public.apply_directory_role(uuid) from public, anon, 
 revoke execute on function public.set_profile_role(text, public.app_role, boolean) from public, anon, authenticated;
 revoke all on function public.submit_membership_application(uuid, jsonb) from public;
 grant execute on function public.submit_membership_application(uuid, jsonb) to anon, authenticated;
+revoke all on function public.approve_payment(text) from public, anon;
+grant execute on function public.approve_payment(text) to authenticated;
+revoke all on function public.approve_share_conversion(text) from public, anon;
+grant execute on function public.approve_share_conversion(text) to authenticated;
+revoke all on function public.member_totals(jsonb) from public, anon, authenticated;
+revoke all on function public.member_take(jsonb, numeric) from public, anon, authenticated;
 revoke all on function public.staff_prepare_member_login(text) from public, anon;
 grant execute on function public.staff_prepare_member_login(text) to authenticated;
 revoke all on function public.staff_activate_member_login(text, text) from public, anon;
@@ -1504,6 +1805,14 @@ end $$;
 -- ════════════════════════════════════════════════════════════════════════════
 --  8b. CHAT PHOTOS AND VOICE NOTES (private Storage bucket; path = member number / chat|order / file)
 -- ════════════════════════════════════════════════════════════════════════════
+create or replace function public.chat_upload_ok(p_folder text) returns boolean
+language plpgsql volatile security definer set search_path = public as $$
+begin
+  -- at most 60 files an hour in one conversation
+  return (select count(*) from storage.objects where bucket_id = 'chat' and split_part(name, '/', 1) = p_folder and created_at > now() - interval '1 hour') < 60;
+end $$;
+revoke all on function public.chat_upload_ok(text) from public, anon;
+grant execute on function public.chat_upload_ok(text) to authenticated;
 do $$
 begin
   if to_regclass('storage.objects') is null then return; end if;
@@ -1516,9 +1825,23 @@ begin
     using (bucket_id = 'chat' and (split_part(name, '/', 1) = (select public.my_member_id()) or (select public.chat_desk())
            or (split_part(name, '/', 2) = 'order' and (select public.pay_desk()))))$p$;
   execute $p$create policy dc_chat_add on storage.objects for insert to authenticated
-    with check (bucket_id = 'chat' and split_part(name, '/', 2) in ('chat', 'order')
+    with check (bucket_id = 'chat' and split_part(name, '/', 2) in ('chat', 'order') and public.chat_upload_ok(split_part(name, '/', 1))
            and (split_part(name, '/', 1) = (select public.my_member_id()) or (select public.chat_desk())
            or (split_part(name, '/', 2) = 'order' and (select public.pay_desk()))))$p$;
+end $$;
+
+-- ════════════════════════════════════════════════════════════════════════════
+--  8c. REMOVES THE TEMPORARY TEST ACCOUNTS (their password is public). Only these six emails and DC-TEST.
+-- ════════════════════════════════════════════════════════════════════════════
+do $$
+declare t text; mails text[] := array['test.admin@diasporaconnectt.com','test.accountant@diasporaconnectt.com','test.secretary@diasporaconnectt.com',
+  'test.board@diasporaconnectt.com','test.farm@diasporaconnectt.com','test.member@diasporaconnectt.com'];
+begin
+  foreach t in array array['chat_messages','payment_requests','share_conversions','kyc_submissions','loans','transactions','members'] loop
+    execute format('delete from public.%I where member_id = ''DC-TEST''', t);
+  end loop;
+  delete from public.staff where email = any(mails);
+  delete from auth.users where lower(email) = any(mails);
 end $$;
 
 -- ════════════════════════════════════════════════════════════════════════════

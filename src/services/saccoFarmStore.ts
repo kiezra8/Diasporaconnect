@@ -563,6 +563,15 @@ let currentActor: Actor = { name: 'System', role: 'SYSTEM' };
 // ── Every action needs a reason ──────────────────────────────────────────────
 /** Thrown when the person cancels the reason box: the action does not happen. */
 export class ActionCancelled extends Error { constructor() { super('Cancelled'); this.name = 'ActionCancelled'; } }
+/** Spreadsheet-safe: text that starts like a formula is shown as text. */
+export const csvSafe = (cell: unknown): string => {
+  const s = String(cell ?? '');
+  const q = s.startsWith('"');
+  const inner = q ? s.slice(1) : s;
+  if (/^-?\d+(\.\d+)?$/.test(s) || !/^[=+\-@\t\r]/.test(inner)) return s;
+  return q ? `"'${inner}` : `'${s}`;
+};
+
 let heldReason = '';
 /** Asks why (once per action) and keeps the answer for the audit trail. Cancelling stops the action. */
 export function requireReason(what: string): string {
@@ -912,60 +921,17 @@ export const SaccoFarmStore = {
     return { success: true, request: newReq, msg: 'Share conversion request submitted for Accountant & Admin approval.' };
   },
 
-  approveShareConversionRequest: (
-    requestId: string,
-    role: 'ACCOUNTANT' | 'ADMIN',
-    approverName: string
-  ): { success: boolean; fullyApproved: boolean; msg: string } => {
+  /** The Accountant's check; the Admin's approval is done by the database (database.approveShareConversion). */
+  checkShareConversionRequest: (requestId: string, approverName: string): { success: boolean; msg: string } => {
     const requests = SaccoFarmStore.getShareConversionRequests();
     const req = requests.find(r => r.id === requestId);
-    if (!req) return { success: false, fullyApproved: false, msg: 'Request not found' };
-    if (req.status !== 'PENDING') return { success: false, fullyApproved: false, msg: `Request is already ${req.status}` };
-
-    if (role === 'ACCOUNTANT') {
-      req.accountantApproved = true;
-      req.accountantApprovedAt = new Date().toLocaleString();
-      req.accountantApprovedBy = approverName;
-    } else if (role === 'ADMIN') {
-      req.adminApproved = true;
-      req.adminApprovedAt = new Date().toLocaleString();
-      req.adminApprovedBy = approverName;
-    }
-
-    let fullyApproved = false;
-    if (req.accountantApproved && req.adminApproved) {
-      // Execute the conversion
-      const convRes = SaccoFarmStore.convertSavingsToShares(req.memberId, req.shareCount);
-      if (!convRes.success) {
-        if (role === 'ACCOUNTANT') req.accountantApproved = false;
-        if (role === 'ADMIN') req.adminApproved = false;
-        SaccoFarmStore.saveShareConversionRequests(requests);
-        return { success: false, fullyApproved: false, msg: convRes.msg };
-      }
-
-      req.status = 'APPROVED';
-      fullyApproved = true;
-
-      // Non-cash double-entry: Dr Member Savings (liability falls) / Cr Share Capital (equity rises)
-      SaccoFarmStore.addTransaction({
-        date: new Date().toISOString().split('T')[0],
-        type: 'Journal',
-        source: 'Bank',
-        debitAccount: '3010 — Member Savings',
-        creditAccount: '3020 — Share Capital',
-        category: `Share Conversion: ${req.memberName}`,
-        amount: req.amount,
-        description: `Dual-Approved: Converted UGX ${req.amount.toLocaleString()} savings to ${req.shareCount} shares for ${req.memberName} (${req.memberId}). Verified by Accountant & Authorized by Admin.`,
-        reference: req.id,
-        isBanked: true,
-      });
-    }
-
+    if (!req) return { success: false, msg: 'Request not found' };
+    if (req.status !== 'PENDING') return { success: false, msg: `Request is already ${req.status}` };
+    req.accountantApproved = true;
+    req.accountantApprovedAt = new Date().toLocaleString();
+    req.accountantApprovedBy = approverName;
     SaccoFarmStore.saveShareConversionRequests(requests);
-    const msg = fullyApproved
-      ? `Share conversion request ${req.id} fully dual-approved! ${req.shareCount} shares credited and savings deducted.`
-      : `${role === 'ACCOUNTANT' ? 'Accountant' : 'Admin'} approved request ${req.id}. Awaiting ${role === 'ACCOUNTANT' ? 'Admin' : 'Accountant'} dual authorization.`;
-    return { success: true, fullyApproved, msg };
+    return { success: true, msg: `${req.id} checked. Waiting for the Admin.` };
   },
 
   rejectShareConversionRequest: (requestId: string, reason?: string): boolean => {
@@ -1100,7 +1066,8 @@ export const SaccoFarmStore = {
       shareCount = Math.floor(amount / par);
       if (shareCount < 1) return { success: false, msg: `Minimum share purchase is UGX ${par.toLocaleString()} (1 share)` };
     }
-    if (req.kind === 'WITHDRAWAL' && amount > m.withdrawable) {
+    const waiting = SaccoFarmStore.getPaymentRequests().filter(r => r.memberId === m.memberId && r.kind === 'WITHDRAWAL' && (r.status === 'PENDING_VERIFICATION' || r.status === 'VERIFIED_AWAITING_ADMIN')).reduce((s, r) => s + r.amount, 0);
+    if (req.kind === 'WITHDRAWAL' && amount + waiting > m.withdrawable) {
       return { success: false, msg: `Amount exceeds your withdrawable balance of UGX ${m.withdrawable.toLocaleString()}` };
     }
     const list = SaccoFarmStore.getPaymentRequests();
@@ -1140,30 +1107,12 @@ export const SaccoFarmStore = {
     return { success: true, msg: `${r.id} verified and forwarded to Admin for final approval.` };
   },
 
-  approvePaymentRequest: (id: string, approverName: string): { success: boolean; msg: string } => {
-    const list = SaccoFarmStore.getPaymentRequests();
-    const r = list.find(x => x.id === id);
-    if (!r) return { success: false, msg: 'Request not found' };
-    if (r.status !== 'VERIFIED_AWAITING_ADMIN') return { success: false, msg: 'The Accountant must verify this request before Admin approval.' };
-    const res = r.kind === 'DEPOSIT'
-      ? SaccoFarmStore.applyMemberDeposit({
-          memberId: r.memberId, purpose: r.purpose, amount: r.amount, month: r.month,
-          shareCount: r.shareCount, method: r.method, reference: r.reference,
-          otherLabel: r.purpose === 'other' ? r.purposeLabel : undefined, notes: r.notes,
-        })
-      : SaccoFarmStore.applyMemberWithdrawal({ memberId: r.memberId, amount: r.amount, method: r.method, reference: r.reference, notes: r.notes });
-    if (!res.success) return res;
-    // re-read: applying the request saved members/transactions, the request list is unaffected
-    r.status = 'APPROVED';
-    r.approvedBy = approverName;
-    r.approvedAt = nowStamp();
-    r.postedTransactionId = res.tx?.id;
-    SaccoFarmStore.savePaymentRequests(list);
-    const detail = r.kind === 'DEPOSIT' && r.purpose === 'shares' ? ` ${r.shareCount} share(s) credited to ${r.memberName}.` : '';
+  /** After the database approved it: audit trail and SMS. */
+  paymentApproved: (r: MemberPaymentRequest) => {
+    SaccoFarmStore.audit('approvePaymentRequest', 'PaymentRequest', r.id, `Approved payment request ${r.id} and posted it`);
     SaccoFarmStore.queueSms('payment_approved', r.memberId, r.kind === 'DEPOSIT'
-      ? `Diaspora Connect: your ${r.purposeLabel} deposit of UGX ${r.amount.toLocaleString()} (ref ${r.reference}) is approved and on your account.${r.shareCount ? ` ${r.shareCount} share(s) added.` : ''}`
+      ? `Diaspora Connect: your ${r.purposeLabel} deposit of UGX ${r.amount.toLocaleString()} (ref ${r.reference}) is approved and on your account.`
       : `Diaspora Connect: your withdrawal of UGX ${r.amount.toLocaleString()} is approved and being paid to ${r.destination || r.method}.`);
-    return { success: true, msg: `${r.id} approved and posted to the ledger.${detail}` };
   },
 
   rejectPaymentRequest: (id: string, reason: string, by: string): boolean => {
@@ -1361,6 +1310,21 @@ export const SaccoFarmStore = {
       return { success: true, msg: `Income "${category}" of UGX ${amount.toLocaleString()} recorded.` };
     }
     if (!args.memberId) return { success: false, msg: 'Select the member who paid' };
+    if (currentActor.role !== 'ADMIN') {
+      // entered as already checked; the Admin approves it and the database posts it
+      const m = SaccoFarmStore.getMembers().find(x => x.memberId === args.memberId || x.id === args.memberId);
+      if (!m) return { success: false, msg: 'Member not found' };
+      const par = SaccoFarmStore.getShareParValue();
+      if (args.type === 'shares' && (!(par > 0) || amount < par)) return { success: false, msg: par > 0 ? `Minimum share purchase is UGX ${par.toLocaleString()} (1 share)` : 'The share price has not been set yet. The Admin sets it in Settings.' };
+      const stamp = Date.now().toString().slice(-8);
+      SaccoFarmStore.savePaymentRequests([{
+        id: `PRQ-${stamp}`, memberId: m.memberId, memberName: m.name, kind: 'DEPOSIT', purpose: args.type,
+        purposeLabel: purposeLabelOf(args.type, args.month, args.category), month: args.type === 'savings' ? (args.month || MONTH_KEYS[new Date().getMonth()]) : undefined,
+        shareCount: args.type === 'shares' ? Math.floor(amount / par) : undefined, amount, method: args.method, reference: args.reference || `DEP-${stamp}`,
+        notes: `${note} (received ${args.date})`, submittedAt: nowStamp(), status: 'VERIFIED_AWAITING_ADMIN', verifiedBy: currentActor.name, verifiedAt: nowStamp(),
+      }, ...SaccoFarmStore.getPaymentRequests()]);
+      return { success: true, msg: `UGX ${amount.toLocaleString()} for ${m.name} sent to the Admin for approval.` };
+    }
     const res = SaccoFarmStore.applyMemberDeposit({
       memberId: args.memberId, purpose: args.type, amount, month: args.month, method: args.method,
       reference: args.reference, otherLabel: args.category, notes: note, date: args.date,
@@ -2361,7 +2325,7 @@ export const SaccoFarmStore = {
       m.sharesValue,
       m.status
     ]);
-    const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(r => r.map(csvSafe).join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -2388,7 +2352,7 @@ export const SaccoFarmStore = {
       `"${l.recorder}"`,
       `"${l.notes.replace(/"/g, '""')}"`
     ]);
-    const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(r => r.map(csvSafe).join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -2415,7 +2379,7 @@ export const SaccoFarmStore = {
       `"${c.sireDam}"`,
       `"${c.notes.replace(/"/g, '""')}"`
     ]);
-    const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(r => r.map(csvSafe).join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -2442,7 +2406,7 @@ export const SaccoFarmStore = {
       `"${r.recorder}"`,
       `"${(r.notes || '').replace(/"/g, '""')}"`
     ]);
-    const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(row => row.join(','))].join('\n');
+    const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(row => row.map(csvSafe).join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -2466,13 +2430,12 @@ const AUDITED: Record<string, { entity: string; id?: (a: any[], r: any) => strin
   deleteMember: { entity: 'Member', id: (a) => a[0], describe: (a) => `Deleted member ${a[0]}` },
   updateMonthlyContribution: { entity: 'Member', id: (a) => a[0], describe: (a) => `Set ${String(a[1]).toUpperCase()} contribution of ${a[0]} to ${ugxT(a[2])}` },
   addShareConversionRequest: { entity: 'ShareConversion', id: (_a, r) => r?.request?.id, describe: (a) => `${a[0]?.memberName} requested conversion of savings into ${a[0]?.shareCount} share(s)` },
-  approveShareConversionRequest: { entity: 'ShareConversion', id: (a) => a[0], describe: (a, r) => `${a[1]} approval of share conversion ${a[0]}${r?.fullyApproved ? ' — shares credited' : ''}` },
+  checkShareConversionRequest: { entity: 'ShareConversion', id: (a) => a[0], describe: (a) => `Accountant checked share conversion ${a[0]}` },
   rejectShareConversionRequest: { entity: 'ShareConversion', id: (a) => a[0], describe: (a) => `Rejected share conversion ${a[0]}: ${a[1] || ''}` },
   applyMemberDeposit: { entity: 'Member', id: (a) => a[0]?.memberId, describe: (a) => `Posted ${a[0]?.purpose} deposit of ${ugxT(a[0]?.amount)} for ${a[0]?.memberId}` },
   applyMemberWithdrawal: { entity: 'Member', id: (a) => a[0]?.memberId, describe: (a) => `Paid withdrawal of ${ugxT(a[0]?.amount)} to ${a[0]?.memberId}` },
   submitPaymentRequest: { entity: 'PaymentRequest', id: (_a, r) => r?.request?.id, describe: (a) => `${a[0]?.memberId} submitted ${String(a[0]?.kind).toLowerCase()} (${a[0]?.purpose}) of ${ugxT(a[0]?.amount)}` },
   verifyPaymentRequest: { entity: 'PaymentRequest', id: (a) => a[0], describe: (a) => `Verified payment request ${a[0]}` },
-  approvePaymentRequest: { entity: 'PaymentRequest', id: (a) => a[0], describe: (a) => `Approved payment request ${a[0]} and posted it` },
   rejectPaymentRequest: { entity: 'PaymentRequest', id: (a) => a[0], describe: (a) => `Rejected payment request ${a[0]}: ${a[1] || ''}` },
   activateApplication: { entity: 'Member', id: (a) => a[0]?.id, describe: (a) => `Membership application ${a[0]?.id} for ${a[0]?.fullName} approved — member created` },
   submitKyc: { entity: 'KYC', id: (a) => a[0]?.memberId, describe: (a) => `${a[0]?.memberName} submitted KYC (${a[0]?.idType})` },

@@ -153,7 +153,7 @@ export default function AccountantPortal() {
 
   // -- Handlers ---------------------------------------------------------------
   const handleAccountantApproveConversion = (requestId: string) => {
-    const res = SaccoFarmStore.approveShareConversionRequest(requestId, 'ACCOUNTANT', 'Mrs. Miriam Halera (Accountant)');
+    const res = SaccoFarmStore.checkShareConversionRequest(requestId, `${session?.fullName || 'Accountant'} (Accountant)`);
     if (res.success) {
       notify(res.msg);
       reloadData();

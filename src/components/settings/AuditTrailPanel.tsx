@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { SaccoFarmStore, AuditEntry } from '../../services/saccoFarmStore';
+import { SaccoFarmStore, AuditEntry, csvSafe } from '../../services/saccoFarmStore';
 
 const input = 'bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500';
 
@@ -30,7 +30,7 @@ export default function AuditTrailPanel() {
   });
 
   const exportCsv = () => {
-    const esc = (v: string) => `"${String(v || '').replace(/"/g, '""')}"`;
+    const esc = (v: string) => csvSafe(`"${String(v || '').replace(/"/g, '""')}"`);
     const rows = [['Time', 'User', 'Role', 'Action', 'Entity', 'Entity ID', 'Summary', 'Reason'].join(','),
       ...shown.map(e => [e.at, e.actor, e.role, e.action, e.entity, e.entityId || '', e.summary, e.reason || ''].map(esc).join(','))];
     const blob = new Blob(['﻿' + rows.join('\n')], { type: 'text/csv;charset=utf-8;' });

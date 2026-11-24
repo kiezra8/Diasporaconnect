@@ -25,7 +25,7 @@ diasporaconnectt.com {
     try_files {path} /index.html
 
     header {
-        Content-Security-Policy "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' https://cbohtkesgaxuixbdsucw.supabase.co wss://cbohtkesgaxuixbdsucw.supabase.co https://api.diasporaconnectt.com https://api.coinbase.com https://open.er-api.com https://cloudflareinsights.com; frame-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests"
+        Content-Security-Policy "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' https://cbohtkesgaxuixbdsucw.supabase.co wss://cbohtkesgaxuixbdsucw.supabase.co https://api.diasporaconnectt.com https://api.coinbase.com https://open.er-api.com https://cloudflareinsights.com; frame-src https://challenges.cloudflare.com; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests"
     }
 
     # Built files have unique names, so browsers and Cloudflare may keep them for a year;

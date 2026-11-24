@@ -2,6 +2,7 @@
  * Diaspora Connect - Enterprise API Client Service
  */
 import { createClient } from '@supabase/supabase-js';
+import { captchaToken } from './captcha';
 import { supabase, accessToken, SUPABASE_URL, SUPABASE_ANON_KEY } from './supabase';
 
 export const API_BASE_URL = import.meta.env.VITE_API_URL || 'https://api.diasporaconnectt.com';
@@ -87,7 +88,7 @@ export const api = {
     }
 
     // Supabase Auth
-    const { data, error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password: cleanPass });
+    const { data, error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password: cleanPass, options: { captchaToken: await captchaToken() } });
     if (error) {
       if (/not confirmed/i.test(error.message)) {
         throw new AuthFlowError('EMAIL_NOT_CONFIRMED', 'Confirm your email first: enter the code we sent you, or open the link in the email.', { email: cleanEmail });
@@ -168,7 +169,7 @@ export const api = {
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
-      options: { data: { full_name: app.fullName, phone: app.phone }, emailRedirectTo: `${window.location.origin}/signin` },
+      options: { captchaToken: await captchaToken(), data: { full_name: app.fullName, phone: app.phone }, emailRedirectTo: `${window.location.origin}/signin` },
     });
     if (error) throw new Error(/registered|exists/i.test(error.message) ? 'An account with this email already exists. Sign in instead.' : error.message);
     if (!data.user || (data.user.identities && data.user.identities.length === 0)) {
@@ -195,7 +196,7 @@ export const api = {
       auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'dc-member-login-create' },
     });
     const { data, error } = await temp.auth.signUp({
-      email: e, password, options: { data: { full_name: fullName, phone, staff_code: code } },
+      email: e, password, options: { captchaToken: await captchaToken(), data: { full_name: fullName, phone, staff_code: code } },
     });
     if (error) throw new Error(/registered|exists/i.test(error.message) ? `${e} already has a login.` : error.message);
     if (!data.user || (data.user.identities && data.user.identities.length === 0)) throw new Error(`${e} already has a login.`);
@@ -261,7 +262,7 @@ export const api = {
   async sendPasswordReset(email: string) {
     const clean = (email || '').toLowerCase().trim();
     if (!/^\S+@\S+\.\S+$/.test(clean)) throw new Error('Enter a valid email address.');
-    const { error } = await supabase.auth.resetPasswordForEmail(clean, { redirectTo: `${window.location.origin}/reset-password` });
+    const { error } = await supabase.auth.resetPasswordForEmail(clean, { redirectTo: `${window.location.origin}/reset-password`, captchaToken: await captchaToken() });
     if (error && /rate|seconds|too many/i.test(error.message)) throw new Error('Please wait a minute before asking for another code.');
     if (error && !/not found|no user/i.test(error.message)) throw new Error(error.message);
   },
@@ -303,7 +304,7 @@ export const api = {
   },
 
   async resendConfirmation(email: string) {
-    const { error } = await supabase.auth.resend({ type: 'signup', email: email.toLowerCase().trim() });
+    const { error } = await supabase.auth.resend({ type: 'signup', email: email.toLowerCase().trim(), options: { captchaToken: await captchaToken() } });
     if (error) throw new Error(error.message);
   },
 
