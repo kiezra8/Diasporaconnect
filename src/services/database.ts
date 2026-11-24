@@ -364,8 +364,17 @@ async function onRemoteChange(payload: any) {
   announce();
 }
 
+let missed = false;
+let lastCatchUp = Date.now();
+/** Fetches the newest records (a member's own few lists, or everything for staff). */
+function catchUp(everyMs: number) {
+  if (!active || returning || navigator.onLine === false || Date.now() - lastCatchUp < everyMs) return;
+  lastCatchUp = Date.now();
+  setTimeout(() => comeBack(false), Math.random() * 2000);
+}
+
 function subscribe() {
-  if (channel) supabase.removeChannel(channel);
+  if (channel) { const old = channel; channel = null; supabase.removeChannel(old); }
   let ch = supabase.channel(`dc-database-${memberId || 'staff'}`);
   if (role === 'MEMBER' && memberId) {
     // a member listens only to changes to their own records (keeps the system fast with thousands online)
@@ -378,9 +387,12 @@ function subscribe() {
   } else {
     ch = ch.on('postgres_changes', { event: '*', schema: 'public' }, payload => { onRemoteChange(payload).catch(() => {}); });
   }
+  const mine = ch;
   channel = ch.subscribe(status => {
-    if (status === 'SUBSCRIBED') connected = true;
-    if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') connected = false;
+    if (channel && channel !== mine) return; // an older connection closing
+    // the live connection dropped and came back: fetch whatever was missed
+    if (status === 'SUBSCRIBED') { connected = true; if (missed) { missed = false; catchUp(0); } }
+    if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') { connected = false; missed = true; }
   });
 }
 
@@ -487,7 +499,7 @@ async function flushAll() {
 let needsReload = false;
 let returning = false;
 /** Internet is back: renew the sign-in, send what was done here, then fetch what others did. */
-async function comeBack() {
+async function comeBack(reconnect = true) {
   if (!active || returning) return;
   returning = true;
   try {
@@ -496,7 +508,7 @@ async function comeBack() {
     await flushAll();
     await pullSettings();
     await mapLimit(TABLES.filter(t => !isHidden(t)), 4, t => pullTable(t, true));
-    subscribe();
+    if (reconnect) subscribe();
     needsReload = false;
     connected = true;
     database.flushSms();
@@ -572,7 +584,9 @@ export const database = {
     if (!retryTimer) {
       retryTimer = setInterval(() => { if (active && navigator.onLine !== false) { if (needsReload) comeBack(); else flushAll(); } }, 30000);
       // the internet is back: wait a random few seconds so thousands of devices don't reload at the same moment
-      window.addEventListener('online', () => setTimeout(comeBack, Math.random() * 8000));
+      window.addEventListener('online', () => setTimeout(() => comeBack(), Math.random() * 8000));
+      // the app is opened again after being in the background (phones pause it)
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) catchUp(role === 'MEMBER' ? 20000 : 120000); });
       window.addEventListener('dc_sms_queued', (e: any) => { if (active) sendSms(e.detail); });
     }
   },
@@ -612,6 +626,30 @@ export const database = {
       const { data, error } = await supabase.rpc('admin_change', { p_table: table, p_id: id, p_action: action, p_patch: patch, p_reason: reason });
       if (error) return { success: false, msg: error.code === 'PGRST202' ? 'Run the latest supabase/schema.sql in Supabase first.' : error.message };
       for (const k of new Set([BY_TABLE.get(table)!.key, STORAGE_KEYS.AUDIT])) await pullTable(BY_KEY.get(k)!, true).catch(() => {});
+      announce();
+      return { success: true, msg: String(data || 'Saved.') };
+    } catch { return { success: false, msg: 'No internet. Nothing was changed.' }; }
+  },
+  /** Admin: the member record and the login are made in one step. */
+  async approveApplication(id: string, reason: string): Promise<{ success: boolean; msg: string }> {
+    if (!active) return { success: false, msg: 'This needs an internet connection.' };
+    try {
+      await flushAll();
+      const { data, error } = await supabase.rpc('approve_application', { p_id: id, p_reason: reason });
+      if (error) return { success: false, msg: error.code === 'PGRST202' ? 'Run the latest supabase/schema.sql in Supabase first.' : error.message };
+      for (const k of ['dc_member_registrations', STORAGE_KEYS.MEMBERS, STORAGE_KEYS.AUDIT]) await pullTable(BY_KEY.get(k)!, true).catch(() => {});
+      announce();
+      return { success: true, msg: String(data) };
+    } catch { return { success: false, msg: 'No internet. Nothing was approved.' }; }
+  },
+  /** Admin or Secretary: monthly savings, shares, admin fee. */
+  async setMemberMoney(memberNo: string, patch: Record<string, number>, reason: string): Promise<{ success: boolean; msg: string }> {
+    if (!active) return { success: false, msg: 'This needs an internet connection.' };
+    try {
+      await flushAll();
+      const { data, error } = await supabase.rpc('set_member_money', { p_member_id: memberNo, p_patch: patch, p_reason: reason });
+      if (error) return { success: false, msg: error.code === 'PGRST202' ? 'Run the latest supabase/schema.sql in Supabase first.' : error.message };
+      for (const k of [STORAGE_KEYS.MEMBERS, STORAGE_KEYS.AUDIT]) await pullTable(BY_KEY.get(k)!, true).catch(() => {});
       announce();
       return { success: true, msg: String(data || 'Saved.') };
     } catch { return { success: false, msg: 'No internet. Nothing was changed.' }; }

@@ -581,6 +581,12 @@ language sql stable security definer set search_path = public as $$
   select public.has_any_task(array['kyc_review','member_registration'])
 $$;
 
+-- Money figures and shares of members: only the Admin and the Secretary
+create or replace function public.money_desk() returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce(public.my_role() in ('ADMIN', 'SECRETARY'), false)
+$$;
+
 create or replace function public.is_approved_member() returns boolean
 language sql stable security definer set search_path = public as $$
   select public.my_member_id() is not null
@@ -841,7 +847,7 @@ create or replace function public.guard_member_money() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare k text;
 begin
-  if auth.uid() is null or public.is_admin() or public.has_task('dividends') or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
+  if auth.uid() is null or public.is_admin() or (public.money_desk() and public.has_task('dividends')) or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
   foreach k in array array['savings','shares','sharesValue','total','withdrawable','adminFee',
                            'jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec']
   loop
@@ -1119,7 +1125,7 @@ declare
   r record; m record; d jsonb; amt numeric; par numeric; cnt numeric; mon text; who text; me text;
   is_bank boolean; cat text; descr text; today date := (now() at time zone 'Africa/Kampala')::date; txid text := 'TX-' || p_id;
 begin
-  if not public.has_task('approve_payments') then raise exception 'Only the person assigned "Approve member payments" can approve this request.'; end if;
+  if not (public.money_desk() and public.has_task('approve_payments')) then raise exception 'Only the Admin (or the Secretary, if assigned) can approve this request.'; end if;
   select * into r from public.payment_requests where id = p_id for update;
   if not found then raise exception 'Request not found.'; end if;
   if r.status <> 'VERIFIED_AWAITING_ADMIN' then raise exception 'This request is not waiting for approval.'; end if;
@@ -1181,7 +1187,7 @@ create or replace function public.approve_share_conversion(p_id text) returns te
 language plpgsql security definer set search_path = public as $$
 declare r record; m record; d jsonb; par numeric; cnt numeric; cost numeric; me text; txid text := 'TX-' || p_id;
 begin
-  if not public.has_task('approve_payments') then raise exception 'Only the person assigned "Approve member payments" can approve share conversions.'; end if;
+  if not (public.money_desk() and public.has_task('approve_payments')) then raise exception 'Only the Admin (or the Secretary, if assigned) can approve share conversions.'; end if;
   select * into r from public.share_conversions where id = p_id for update;
   if not found then raise exception 'Request not found.'; end if;
   if r.data->>'status' <> 'PENDING' then raise exception 'This request is already finished.'; end if;
@@ -1212,6 +1218,38 @@ begin
     'adminApprovedAt', to_char(now() at time zone 'Africa/Kampala', 'DD/MM/YYYY, HH24:MI')) where id = p_id;
   perform set_config('app.bypass_guard', 'off', true);
   return p_id || ' approved: ' || cnt || ' share(s) credited.';
+end $$;
+
+-- The Admin or Secretary corrects a member's monthly savings, shares or admin fee. Only the changed figures
+-- are saved (so a payment approved at the same moment is never lost), with the reason in the audit trail.
+create or replace function public.set_member_money(p_member_id text, p_patch jsonb, p_reason text) returns text
+language plpgsql security definer set search_path = public as $$
+declare m record; k text; v numeric; patch jsonb := '{}'::jsonb; was jsonb := '{}'::jsonb; why text := trim(coalesce(p_reason, '')); aid text := 'AUD-' || replace(gen_random_uuid()::text, '-', '');
+begin
+  if not public.money_desk() then raise exception 'Only the Admin or the Secretary can change money and shares.'; end if;
+  if length(why) < 3 then raise exception 'Give a reason.'; end if;
+  if jsonb_typeof(coalesce(p_patch, '[]'::jsonb)) <> 'object' then raise exception 'Nothing was changed.'; end if;
+  select * into m from public.members where member_id = p_member_id for update;
+  if not found then raise exception 'Member not found.'; end if;
+  if not public.is_admin() and public.is_own_member(p_member_id) then raise exception 'You cannot change your own figures. The Admin must do it.'; end if;
+  for k in select jsonb_object_keys(p_patch) loop
+    if k <> all (array['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec','shares','adminFee']) then
+      raise exception '% cannot be changed here.', k;
+    end if;
+    v := case when jsonb_typeof(p_patch->k) = 'number' then (p_patch->>k)::numeric end;
+    if v is null or v < 0 or v > 1000000000000 then raise exception '%: enter a number.', k; end if;
+    if k = 'shares' and v <> floor(v) then raise exception 'Shares must be a whole number.'; end if;
+    patch := patch || jsonb_build_object(k, v);
+    was := was || jsonb_build_object(k, coalesce(public.jnum(m.data->>k), 0));
+  end loop;
+  if patch = '{}'::jsonb then raise exception 'Nothing was changed.'; end if;
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.members set data = public.member_totals(m.data || patch) where id = m.id;
+  perform set_config('app.bypass_guard', 'off', true);
+  insert into public.audit_log (id, data) values (aid, jsonb_build_object('id', aid, 'at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'action', 'setMemberMoney', 'entity', 'Member', 'entityId', p_member_id, 'reason', left(why, 300),
+    'summary', 'Changed money or shares of ' || coalesce(m.name, '') || ' (' || p_member_id || ')', 'details', jsonb_build_object('before', was, 'after', patch)::text));
+  return 'Saved.';
 end $$;
 
 -- ── The Admin edits or deletes any record, always with a reason. The change and the audit entry are saved together. ──
@@ -1622,10 +1660,12 @@ begin
   if new.status = 'APPROVED' and new.member_id is not null and new.user_id is not null then
     perform set_config('app.bypass_guard', 'on', true);
     update public.profiles set member_id = new.member_id, full_name = coalesce(nullif(new.full_name, ''), full_name)
-     where id = new.user_id and role = 'MEMBER';
+     where id = new.user_id and role = 'MEMBER'
+       -- never to a number that turned out to be someone else's
+       and not exists (select 1 from public.members x where x.member_id = new.member_id and coalesce(trim(x.email), '') <> '' and trim(x.email) <> coalesce(trim(new.email), ''));
     -- the Admin approved this application, which authorizes the login
     perform set_config('app.bypass_guard', 'on', true);
-    update public.members set data = data || '{"loginAllowed": true}'::jsonb where member_id = new.member_id;
+    update public.members set data = data || '{"loginAllowed": true}'::jsonb where member_id = new.member_id and trim(email) = trim(new.email);
     perform set_config('app.bypass_guard', 'off', true);
   end if;
   return new;
@@ -1691,18 +1731,92 @@ begin
   return app_id;
 end $$;
 
+-- Connects an approved applicant's login to their member record, making the record if it was never saved.
+-- Runs at approval and at sign-in, so an approval that was only half saved repairs itself.
+create or replace function public.link_applicant(p_user uuid) returns text
+language plpgsql security definer set search_path = public as $$
+declare p record; a record; m record; no text; n bigint;
+begin
+  perform pg_advisory_xact_lock(hashtext('applicant:' || p_user::text));
+  select * into p from public.profiles where id = p_user;
+  if not found or p.role <> 'MEMBER' then return null; end if;
+  if p.member_id is not null and exists (select 1 from public.members where member_id = p.member_id) then return p.member_id; end if;
+  if not exists (select 1 from auth.users where id = p_user and email_confirmed_at is not null) then return null; end if;
+  select * into a from public.member_applications where user_id = p_user order by seq desc limit 1;
+  if not found or a.status <> 'APPROVED' or not coalesce(a.admin_approved, false) then return null; end if;
+  select * into m from public.members where trim(email) = lower(trim(p.email)) order by seq limit 1;
+  if found then
+    if exists (select 1 from public.profiles x where x.member_id = m.member_id and x.id <> p_user and x.role = 'MEMBER') then return null; end if;
+    no := m.member_id;
+    perform set_config('app.bypass_guard', 'on', true);
+    update public.members set data = data || '{"loginAllowed": true}'::jsonb where id = m.id;
+  else
+    -- the Admin deleted this member on purpose: not brought back
+    if exists (select 1 from public.retired_member_nos where member_id = a.member_id) then return null; end if;
+    insert into public.app_settings (key, value) values ('last_member_no', to_jsonb(1))
+    on conflict (key) do update set value = to_jsonb(coalesce(public.jnum(app_settings.value #>> '{}'), 0)::bigint + 1)
+    returning (value #>> '{}')::bigint into n;
+    no := 'DC-' || lpad(n::text, greatest(3, length(n::text)), '0');
+    perform set_config('app.bypass_guard', 'on', true);
+    insert into public.members (id, data) values (no, public.member_totals(jsonb_strip_nulls(jsonb_build_object(
+      'id', no, 'memberId', no, 'name', coalesce(nullif(a.full_name, ''), p.email), 'phone', coalesce(a.data->>'phone', ''), 'email', lower(trim(p.email)),
+      'category', coalesce(nullif(a.data->>'memberType', ''), 'Diaspora (' || nullif(a.data->>'chapter', '') || ')', 'Ordinary Member'),
+      'nin', '', 'joinDate', to_char(now() at time zone 'Africa/Kampala', 'YYYY-MM-DD'), 'status', 'ACTIVE', 'avatar', nullif(a.data->>'photoUrl', ''),
+      'shares', 0, 'adminFee', 50000, 'loginAllowed', true,
+      'jan', 0, 'feb', 0, 'mar', 0, 'apr', 0, 'may', 0, 'jun', 0, 'jul', 0, 'aug', 0, 'sep', 0, 'oct', 0, 'nov', 0, 'dec', 0))));
+  end if;
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.profiles set member_id = no, full_name = coalesce(nullif(a.full_name, ''), full_name),
+         active = not exists (select 1 from public.members x where x.member_id = no and x.status = 'SUSPENDED') where id = p_user;
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.member_applications set data = data || jsonb_build_object('memberId', no) where id = a.id and member_id is distinct from no;
+  perform set_config('app.bypass_guard', 'off', true);
+  return no;
+end $$;
+
+-- The Admin approves an application: the member record, the login and the audit entry are saved together, or not at all
+create or replace function public.approve_application(p_id text, p_reason text) returns text
+language plpgsql security definer set search_path = public as $$
+declare a record; no text; why text := trim(coalesce(p_reason, '')); aid text := 'AUD-' || replace(gen_random_uuid()::text, '-', ''); mail text;
+begin
+  if not public.is_admin() then raise exception 'Only the Admin approves new members.'; end if;
+  if length(why) < 3 then raise exception 'Give a reason.'; end if;
+  select * into a from public.member_applications where id = p_id for update;
+  if not found then raise exception 'Application not found.'; end if;
+  if a.status <> 'PENDING_APPROVAL' then raise exception 'This application is already finished.'; end if;
+  if a.user_id = auth.uid() then raise exception 'You cannot approve your own application.'; end if;
+  if a.user_id is null then raise exception 'This login was deleted. Add the person as a member, then give them a login.'; end if;
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.member_applications set data = data || jsonb_build_object('status', 'APPROVED', 'adminApproved', true, 'adminReason', left(why, 300)) where id = p_id;
+  perform set_config('app.bypass_guard', 'off', true);
+  no := public.link_applicant(a.user_id);
+  select email into mail from auth.users where id = a.user_id and email_confirmed_at is null;
+  if no is null and mail is null then raise exception 'This email already belongs to another login. Check Members for %.', a.email; end if;
+  insert into public.audit_log (id, data) values (aid, jsonb_build_object('id', aid, 'at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'action', 'approveApplication', 'entity', 'Application', 'entityId', p_id, 'summary', 'Approved the application of ' || coalesce(a.full_name, '') || coalesce(' (' || no || ')', ''), 'reason', left(why, 300)));
+  if no is null then return coalesce(a.full_name, mail) || ' is approved, but has not confirmed their email. They become a member when they confirm it and sign in.'; end if;
+  return coalesce(a.full_name, no) || ' is now member ' || no || ' and can sign in.';
+end $$;
+
 -- At sign-in, for a login with no member record yet: links it if the SACCO has a member with the same
 -- (confirmed) email, and says what is missing otherwise. It never gives a staff role.
 create or replace function public.relink_me() returns text
 language plpgsql security definer set search_path = public as $$
 declare p record; e text;
 begin
-  select * into p from public.profiles where id = auth.uid() and active;
+  select * into p from public.profiles where id = auth.uid();
   if not found then return 'none'; end if;
-  if p.role <> 'MEMBER' or p.member_id is not null then return 'linked'; end if;
+  if p.role <> 'MEMBER' then return 'linked'; end if;
+  if p.member_id is not null and exists (select 1 from public.members where member_id = p.member_id) then return 'linked'; end if;
   select lower(trim(email)) into e from auth.users where id = auth.uid() and email_confirmed_at is not null;
   if e is null then return 'none'; end if;
-  perform public.link_member_by_email(auth.uid());
+  -- a login closed when an old record was deleted opens again once the Admin authorizes a new one
+  if not p.active and p.member_id is null and exists (select 1 from public.members where trim(email) = e and coalesce(status, '') <> 'SUSPENDED' and coalesce(public.jbool(data->>'loginAllowed'), false)) then
+    perform set_config('app.bypass_guard', 'on', true);
+    update public.profiles set active = true where id = auth.uid();
+    perform set_config('app.bypass_guard', 'off', true);
+  end if;
+  if public.link_applicant(auth.uid()) is null then perform public.link_member_by_email(auth.uid()); end if;
   if exists (select 1 from public.profiles where id = auth.uid() and member_id is not null) then return 'linked'; end if;
   if exists (select 1 from public.staff where trim(email) = e and coalesce(active, true)) then return 'staff'; end if;
   if exists (select 1 from public.members where trim(email) = e) then return 'waiting'; end if;
@@ -1917,9 +2031,9 @@ create policy period_closes_write_ins on public.period_closes for insert to auth
 create policy period_closes_write_upd on public.period_closes for update to authenticated
   using ((select public.has_task('month_end_close')) or (select public.is_admin())) with check ((select public.has_task('month_end_close')) or (select public.is_admin()));
 create policy period_closes_write_del on public.period_closes for delete to authenticated using ((select public.is_admin()));
-create policy dividends_write_ins on public.dividends for insert to authenticated with check ((select public.has_task('dividends')));
+create policy dividends_write_ins on public.dividends for insert to authenticated with check ((select public.money_desk()) and (select public.has_task('dividends')));
 create policy dividends_write_upd on public.dividends for update to authenticated
-  using ((select public.has_task('dividends'))) with check ((select public.has_task('dividends')));
+  using ((select public.money_desk()) and (select public.has_task('dividends'))) with check ((select public.money_desk()) and (select public.has_task('dividends')));
 create policy dividends_write_del on public.dividends for delete to authenticated using ((select public.is_admin()));
 
 -- The farm posts its own milk sales, vet and feed costs to the ledger (and nothing else)
@@ -1991,6 +2105,11 @@ revoke all on function public.admin_change(text, text, text, jsonb, text) from p
 grant execute on function public.admin_change(text, text, text, jsonb, text) to authenticated;
 revoke all on function public.relink_me() from public, anon;
 grant execute on function public.relink_me() to authenticated;
+revoke all on function public.set_member_money(text, jsonb, text) from public, anon;
+grant execute on function public.set_member_money(text, jsonb, text) to authenticated;
+revoke all on function public.link_applicant(uuid) from public, anon, authenticated;
+revoke all on function public.approve_application(text, text) from public, anon;
+grant execute on function public.approve_application(text, text) to authenticated;
 revoke all on function public.reserve_member_no() from public, anon;
 grant execute on function public.reserve_member_no() to authenticated;
 revoke all on function public.audit_brief(jsonb) from public, anon, authenticated;

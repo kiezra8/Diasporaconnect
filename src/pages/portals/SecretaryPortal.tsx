@@ -6,6 +6,7 @@ import { applyTheme, getTheme } from '../../services/theme';
 import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
 import ExchangeRates from '../../components/ExchangeRates';
 import OtherSelect from '../../components/OtherSelect';
+import MoneyEdit from '../../components/members/MoneyEdit';
 import ReasonHistory from '../../components/ReasonHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import { SaccoFarmStore, SaccoMember, MEMBER_TYPES, requireReason, holdReason } from '../../services/saccoFarmStore';
@@ -659,6 +660,7 @@ export default function SecretaryPortal() {
               </div>
             </div>
 
+            <MoneyEdit key={`money-${selectedMember.memberId}`} member={selectedMember} onNotify={notify} />
             <ReasonHistory key={selectedMember.memberId} memberId={selectedMember.memberId} ids={[selectedMember.id]} />
             <div className="pt-2 flex justify-end">
               <button

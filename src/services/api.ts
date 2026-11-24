@@ -156,6 +156,13 @@ export const api = {
       await supabase.auth.signOut();
       throw new Error(error ? `Could not load your account: ${error.message}` : 'Your account is not set up yet. Contact the SACCO office.');
     }
+    let link = '';
+    if (profile.role === 'MEMBER') {
+      // connects the login to the member record (approved application, or a member with the same email)
+      link = String((await supabase.rpc('relink_me')).data || '');
+      const again = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle();
+      if (again.data) profile = again.data;
+    }
     if (!profile.active) {
       await supabase.auth.signOut();
       throw new Error('This account has been deactivated. Contact the SACCO office.');
@@ -184,12 +191,7 @@ export const api = {
     }
 
     if (profile.role === 'MEMBER' && !profile.member_id) {
-      // the SACCO may already have this person under the same email
-      const { data: link } = await supabase.rpc('relink_me');
-      if (link === 'linked') {
-        const again = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle();
-        if (again.data) profile = again.data;
-      } else if (link === 'waiting') {
+      if (link === 'waiting') {
         await supabase.auth.signOut();
         throw new Error('Your login is waiting for the Admin to authorize it.');
       } else if (link === 'staff') {
@@ -207,6 +209,7 @@ export const api = {
       }
       await supabase.auth.signOut();
       if (app.status === 'REJECTED') throw new AuthFlowError('APPLICATION_REJECTED', 'Your membership application was not approved. Please contact the Admin.', { application: app.data });
+      if (app.status === 'APPROVED') throw new Error('You are approved, but your member record is missing. Please tell the Admin.');
       throw new AuthFlowError('APPLICATION_PENDING', 'Your membership application is waiting for approval by the Admin.', { application: app.data });
     }
 

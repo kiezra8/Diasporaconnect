@@ -7,6 +7,7 @@ import ExchangeRates from '../../components/ExchangeRates';
 import OtherSelect from '../../components/OtherSelect';
 import GiveLogin, { PasswordField, LoginReady } from '../../components/members/MemberLogin';
 import { database } from '../../services/database';
+import MoneyEdit from '../../components/members/MoneyEdit';
 import ReasonHistory from '../../components/ReasonHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import { applyTheme, getTheme } from '../../services/theme';
@@ -552,37 +553,13 @@ export default function AdminPortal() {
   };
 
   const handleAdminApproveMember = (id: string) => {
-    checkPermission(['ADMIN'], 'Authorizing new member registration', () => {
+    checkPermission(['ADMIN'], 'Authorizing new member registration', async () => {
       const reason = requireReason('Approve this member application');
-      try {
-        const stored: any[] = JSON.parse(localStorage.getItem('dc_member_registrations') || '[]');
-        let appName = '';
-        let isFinal = false;
-        const updated = stored.map(app => {
-          if (app.id === id) {
-            appName = app.fullName;
-            const newAdminApproved = true;
-            const isFullyApproved = app.status === 'PENDING_APPROVAL';
-            isFinal = isFullyApproved;
-            const approvedMemberId = isFullyApproved ? SaccoFarmStore.activateApplication(app, 'Admin').memberId : app.memberId;
-            return {
-              ...app,
-              adminApproved: newAdminApproved,
-              adminReason: reason,
-              status: isFullyApproved ? 'APPROVED' : app.status,
-              memberId: isFullyApproved ? approvedMemberId : app.memberId
-            };
-          }
-          return app;
-        });
-        localStorage.setItem('dc_member_registrations', JSON.stringify(updated));
-        window.dispatchEvent(new Event('dc_storage_update'));
-        setMemberApps(updated);
-        SaccoFarmStore.audit('approveApplication', 'Application', id, `Approved the application of ${appName}`);
-        notify(isFinal ? `${appName} is now a member and can sign in.` : 'This application is already finished.');
-      } catch (err) {
-        console.error(err);
-      }
+      const res = await database.approveApplication(id, reason);
+      notify(res.msg);
+      if (!res.success) return;
+      setMemberApps(JSON.parse(localStorage.getItem('dc_member_registrations') || '[]'));
+      reloadData();
     });
   };
 
@@ -1321,8 +1298,6 @@ export default function AdminPortal() {
       nin: editMemberForm.nin,
       category: editMemberForm.category,
       status: editMemberForm.status,
-      shares: Number(editMemberForm.shares),
-      savings: Number(editMemberForm.savings),
     });
     notify(`Member records for ${editMemberForm.name} updated successfully!`);
     setIsEditingMember(false);
@@ -4072,6 +4047,7 @@ export default function AdminPortal() {
                 </div>
               </div>
 
+              <MoneyEdit key={`money-${selectedMember.memberId}`} member={selectedMember} onNotify={notify} />
               <ReasonHistory key={selectedMember.memberId} memberId={selectedMember.memberId} ids={[selectedMember.id]} />
 
               {/* Action Buttons */}

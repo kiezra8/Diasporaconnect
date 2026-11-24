@@ -286,7 +286,7 @@ export default function SignIn() {
             </div>
             <div>
               <span className="px-3 py-1 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[10px] font-black uppercase tracking-wider border border-amber-500/30">
-                Application Submitted &bull; Pending Dual Approval
+                Application Submitted &bull; Pending Approval
               </span>
               <h2 className="text-lg font-black text-slate-900 dark:text-white mt-2">Awaiting Official Review</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
