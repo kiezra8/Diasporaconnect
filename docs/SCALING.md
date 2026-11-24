@@ -31,7 +31,7 @@ members. The things to size are your **Supabase plan** and the **Cloudflare cach
 
 1. **Supabase plan and compute.** The Free plan pauses inactive projects and is sized for testing. For
    thousands of members online at once, use **Pro** and a larger **compute add-on** (Project Settings →
-   Compute). Start smaller and upgrade when the load test (below) shows it's needed. You can change
+   Compute). Start smaller and upgrade when Supabase → Reports shows it's needed. You can change
    compute at any time with a short restart.
 2. **Realtime connections.** Every open portal holds one Realtime connection. Each plan has a limit on
    simultaneous connections (a few hundred on the lower plans). For 20,000 at once, ask Supabase support
@@ -46,14 +46,6 @@ members. The things to size are your **Supabase plan** and the **Cloudflare cach
 5. **Cloudflare.** Keep the website proxied through Cloudflare (orange cloud) so it serves the cached files.
    When the VPS is connected, set SSL/TLS mode to **Full (strict)**.
 
-## Test it before launch
-
-[`loadtest/k6-members.js`](../loadtest/k6-members.js) simulates members opening their portal: it signs in
-one test member and repeats a member's reads with as many virtual users as you choose. Run it with 500,
-then 2,000, then 5,000 users while watching Supabase → **Reports**. The point where responses pass about
-1.5 seconds is your limit on that compute size. Upgrade and run it again until you have room for your
-peak.
-
 A realistic note: 20,000 people rarely press "sign in" in the same second. More often it's 20,000 over
 an hour, with a few hundred at the same moment. Plan for your real peak (for example the day before an AGM
-or a dividend payout) and test that number.
+or a dividend payout).
