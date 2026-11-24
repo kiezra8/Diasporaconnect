@@ -206,8 +206,8 @@ export const api = {
         throw new AuthFlowError('NO_APPLICATION', 'Finish your membership application to continue.', { userId, email: profile.email, fullName: profile.full_name });
       }
       await supabase.auth.signOut();
-      if (app.status === 'REJECTED') throw new AuthFlowError('APPLICATION_REJECTED', 'Your membership application was not approved. Please contact the Secretariat.', { application: app.data });
-      throw new AuthFlowError('APPLICATION_PENDING', 'Your membership application is waiting for approval by the Secretary and Admin.', { application: app.data });
+      if (app.status === 'REJECTED') throw new AuthFlowError('APPLICATION_REJECTED', 'Your membership application was not approved. Please contact the Admin.', { application: app.data });
+      throw new AuthFlowError('APPLICATION_PENDING', 'Your membership application is waiting for approval by the Admin.', { application: app.data });
     }
 
     const userSession: UserSession = {

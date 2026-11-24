@@ -32,7 +32,7 @@ import {
   Moon,
 } from 'lucide-react';
 
-type TabId = 'register' | 'applications' | 'directory' | 'requests' | 'notices' | 'chat' | 'settings';
+type TabId = 'register' | 'directory' | 'requests' | 'notices' | 'chat' | 'settings';
 
 export interface PendingMemberApplication {
   id: string;
@@ -130,57 +130,6 @@ export default function SecretaryPortal() {
     }
   };
 
-  const handleSecretaryRecommend = (id: string) => {
-    const reason = requireReason('Recommend this member application');
-    try {
-      const stored: PendingMemberApplication[] = JSON.parse(localStorage.getItem('dc_member_registrations') || '[]');
-      let targetName = '';
-      const updated = stored.map(app => {
-        if (app.id === id) {
-          targetName = app.fullName;
-          const newSecApproved = true;
-          const isFullyApproved = app.adminApproved && newSecApproved;
-          const assignedId = isFullyApproved ? SaccoFarmStore.activateApplication(app, 'Secretary').memberId : app.memberId;
-          return {
-            ...app,
-            secretaryApproved: newSecApproved,
-            secretaryReason: reason,
-            status: isFullyApproved ? ('APPROVED' as const) : ('PENDING_APPROVAL' as const),
-            memberId: isFullyApproved ? assignedId : app.memberId
-          };
-        }
-        return app;
-      });
-      localStorage.setItem('dc_member_registrations', JSON.stringify(updated));
-      window.dispatchEvent(new Event('dc_storage_update'));
-      setMemberApps(updated);
-      SaccoFarmStore.audit('recommendApplication', 'Application', id, `Recommended the application of ${targetName}`);
-      notify(`Secretariat recommendation recorded for ${targetName}. Awaiting Admin final authorization.`);
-    } catch (err) {
-      console.error(err);
-    }
-  };
-
-  const handleSecretaryReject = (id: string) => {
-    const reason = requireReason('Reject this member application');
-    try {
-      const stored: PendingMemberApplication[] = JSON.parse(localStorage.getItem('dc_member_registrations') || '[]');
-      const updated = stored.map(app => {
-        if (app.id === id) {
-          return { ...app, status: 'REJECTED' as const, rejectionReason: reason };
-        }
-        return app;
-      });
-      localStorage.setItem('dc_member_registrations', JSON.stringify(updated));
-      window.dispatchEvent(new Event('dc_storage_update'));
-      setMemberApps(updated);
-      SaccoFarmStore.audit('rejectApplication', 'Application', id, `Rejected application ${id}`);
-      notify('Application rejected by Secretariat.');
-    } catch (err) {
-      console.error(err);
-    }
-  };
-
   useEffect(() => {
     reloadData();
     const handlePortalTabSwitch = (e: any) => {
@@ -241,11 +190,9 @@ export default function SecretaryPortal() {
     m.email.toLowerCase().includes(memberSearch.toLowerCase())
   );
 
-  const pendingSecretaryCount = memberApps.filter(a => !a.secretaryApproved && a.status === 'PENDING_APPROVAL').length;
 
   const navItems: { id: TabId; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: 'register', label: 'Register Member', icon: <UserPlus className="w-4 h-4" /> },
-    { id: 'applications', label: 'Pending Approvals', icon: <CheckCircle2 className="w-4 h-4" />, badge: pendingSecretaryCount || undefined },
     { id: 'directory', label: 'Member Directory', icon: <Users className="w-4 h-4" />, badge: members.length },
     { id: 'requests', label: 'Request Status', icon: <Clock className="w-4 h-4" />, badge: requestStatuses.filter(r => r.status !== 'APPROVED').length },
     { id: 'chat', label: 'Chat', icon: <MessageSquare className="w-4 h-4" />, badge: chatUnread || undefined },
@@ -460,140 +407,6 @@ export default function SecretaryPortal() {
                   </button>
                 </form>
               </div>
-            </div>
-          )}
-
-          {/* ── TAB: PENDING APPROVALS ──────────────────────────────────── */}
-          {activeTab === 'applications' && (
-            <div className="space-y-6">
-              <div>
-                <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">Member Application Approvals</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Dual-authorization gate: Review the applicant and issue Secretariat recommendation. Final activation requires Admin authorization.
-                </p>
-              </div>
-
-              {memberApps.length === 0 ? (
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-10 text-center">
-                  <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-3" />
-                  <p className="text-slate-900 dark:text-white font-bold">No Pending Membership Applications</p>
-                  <p className="text-slate-400 text-xs mt-1">All new self-registered member applications have been reviewed.</p>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  {memberApps.map(app => (
-                    <div key={app.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xl">
-                      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                        <div className="flex items-start gap-3.5 flex-1 min-w-0">
-                          {app.photoUrl ? (
-                            <div className="w-14 h-14 rounded-2xl overflow-hidden border-2 border-emerald-500/50 shadow-sm shrink-0 bg-slate-900">
-                              <img src={app.photoUrl} alt={app.fullName} className="w-full h-full object-cover object-top" />
-                            </div>
-                          ) : (
-                            <div className="w-14 h-14 rounded-2xl bg-emerald-600/15 text-emerald-600 dark:text-emerald-400 font-bold flex items-center justify-center shrink-0 border border-emerald-500/30">
-                              <Users className="w-6 h-6" />
-                            </div>
-                          )}
-
-                          <div className="space-y-2 flex-1 min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-mono font-bold text-slate-500">{app.id}</span>
-                              <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider ${
-                                app.status === 'APPROVED' ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' :
-                                app.status === 'REJECTED' ? 'bg-rose-500/15 text-rose-500' :
-                                'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                              }`}>
-                                {app.status.replace(/_/g, ' ')}
-                              </span>
-                              <span className="text-[11px] text-slate-400">Submitted: {app.submittedAt}</span>
-                            </div>
-
-                            <h4 className="text-base font-extrabold text-slate-900 dark:text-white">
-                              {app.fullName}
-                            </h4>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 text-xs text-slate-600 dark:text-slate-300">
-                            <div><span className="text-slate-400">Email:</span> {app.email}</div>
-                            <div><span className="text-slate-400">Phone:</span> {app.phone}</div>
-                            <div><span className="text-slate-400">Chapter:</span> {app.chapter}</div>
-                          </div>
-                          {app.reason && (
-                            <p className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950 p-2.5 rounded-xl border border-slate-100 dark:border-slate-800/80">
-                              <span className="font-semibold text-slate-700 dark:text-slate-300">Reason / Interest:</span> {app.reason}
-                            </p>
-                          )}
-
-                          {/* Dual approval status indicators */}
-                          <div className="flex flex-wrap items-center gap-3 pt-1">
-                            <div className="flex items-center gap-1.5 text-xs">
-                              <span className="text-slate-400 font-semibold">1. Secretariat:</span>
-                              {app.secretaryApproved ? (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold text-[11px]">
-                                  <CheckCircle2 className="w-3 h-3" /> Recommended
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 font-bold text-[11px]">
-                                  <Clock className="w-3 h-3" /> Pending Review
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="flex items-center gap-1.5 text-xs">
-                              <span className="text-slate-400 font-semibold">2. Admin:</span>
-                              {app.adminApproved ? (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold text-[11px]">
-                                  <CheckCircle2 className="w-3 h-3" /> Authorized
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-500/15 text-slate-500 dark:text-slate-400 font-bold text-[11px]">
-                                  <Clock className="w-3 h-3" /> Awaiting Final Step
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                        {/* Action buttons */}
-                        <div className="flex sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end gap-2 shrink-0">
-                          {app.status === 'PENDING_APPROVAL' && (
-                            <>
-                              {!app.secretaryApproved ? (
-                                <button
-                                  onClick={() => handleSecretaryRecommend(app.id)}
-                                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs shadow-md transition"
-                                >
-                                  Recommend Approval
-                                </button>
-                              ) : (
-                                <span className="px-3 py-1.5 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold text-xs border border-emerald-500/30">
-                                  Recommended to Admin
-                                </span>
-                              )}
-                              <button
-                                onClick={() => handleSecretaryReject(app.id)}
-                                className="px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 border border-rose-500/30 font-bold text-xs transition"
-                              >
-                                Reject
-                              </button>
-                            </>
-                          )}
-                          {app.status === 'APPROVED' && (
-                            <span className="px-3 py-1.5 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold text-xs border border-emerald-500/30">
-                              Active Member ({app.memberId})
-                            </span>
-                          )}
-                          {app.status === 'REJECTED' && (
-                            <span className="px-3 py-1.5 rounded-xl bg-rose-500/15 text-rose-500 font-bold text-xs border border-rose-500/30">
-                              Rejected
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
           )}
 

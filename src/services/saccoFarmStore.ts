@@ -771,7 +771,7 @@ export const SaccoFarmStore = {
   },
 
   /**
-   * A membership application approved by both Secretary and Admin becomes a member:
+   * A membership application approved by the Admin becomes a member:
    * next member number, and the KYC captured at sign-up is recorded as verified.
    */
   activateApplication: (app: any, approver: string): SaccoMember => {

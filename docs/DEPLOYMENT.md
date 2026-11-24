@@ -65,7 +65,7 @@
    **Existing members** (another way): create a login with the member's email (**Add user**, or **Invite user** so they
    choose their own password). It is linked to their member record automatically by email.
 8. **New members** use **Sign Up** on the website: their details, a password, then the code sent to their email.
-   The application goes to the Secretary and the Admin. Once both approve, the member gets the next member
+   The application goes to the Admin. Once approved, the member gets the next member
    number (DC-001, DC-002 …) and can sign in.
 9. **Backups:** **Database → Backups**: confirm daily backups. Point-in-time recovery is recommended for
    financial data.

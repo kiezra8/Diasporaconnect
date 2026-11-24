@@ -562,14 +562,14 @@ export default function AdminPortal() {
           if (app.id === id) {
             appName = app.fullName;
             const newAdminApproved = true;
-            const isFullyApproved = app.secretaryApproved && newAdminApproved;
+            const isFullyApproved = app.status === 'PENDING_APPROVAL';
             isFinal = isFullyApproved;
             const approvedMemberId = isFullyApproved ? SaccoFarmStore.activateApplication(app, 'Admin').memberId : app.memberId;
             return {
               ...app,
               adminApproved: newAdminApproved,
               adminReason: reason,
-              status: isFullyApproved ? 'APPROVED' : 'PENDING_APPROVAL',
+              status: isFullyApproved ? 'APPROVED' : app.status,
               memberId: isFullyApproved ? approvedMemberId : app.memberId
             };
           }
@@ -579,7 +579,7 @@ export default function AdminPortal() {
         window.dispatchEvent(new Event('dc_storage_update'));
         setMemberApps(updated);
         SaccoFarmStore.audit('approveApplication', 'Application', id, `Approved the application of ${appName}`);
-        notify(`Admin authorization granted for ${appName}. ${isFinal ? 'Member account is now ACTIVE and can sign in.' : 'Pending Secretary recommendation.'}`);
+        notify(isFinal ? `${appName} is now a member and can sign in.` : 'This application is already finished.');
       } catch (err) {
         console.error(err);
       }
@@ -1472,7 +1472,7 @@ export default function AdminPortal() {
     reloadData();
   };
 
-    const pendingMemberRegCount = memberApps.filter(a => !a.adminApproved && a.status === 'PENDING_APPROVAL').length;
+    const pendingMemberRegCount = memberApps.filter(a => a.status === 'PENDING_APPROVAL').length;
     const pendingShareConvCount = shareConversionRequests.filter(r => !r.adminApproved && r.status === 'PENDING').length;
     const pendingPaymentCount = paymentRequests.filter(r => r.status === 'VERIFIED_AWAITING_ADMIN').length;
     const totalPendingApprovals = pendingPaymentCount + pendingMemberRegCount + pendingShareConvCount + waitingForLogin(members).length;
@@ -3082,9 +3082,9 @@ export default function AdminPortal() {
               {/* SECTION 1: Member Registrations Dual-Control Approval */}
               <div className="space-y-4">
                 <div>
-                  <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">New Member Registrations (Dual-Approval)</h3>
+                  <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">New Member Registrations</h3>
                   <p className="text-xs text-slate-400">
-                    Dual-control authorization: Secretariat recommends, Admin provides final binding approval to activate portal access.
+                    Only you approve new members.
                   </p>
                 </div>
 
@@ -3141,20 +3141,7 @@ export default function AdminPortal() {
                               {/* Dual status badges */}
                               <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
                                 <div className="flex items-center gap-1.5">
-                                  <span className="text-slate-400 font-semibold">1. Secretariat Recommendation:</span>
-                                  {app.secretaryApproved ? (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold text-[11px]">
-                                      <CheckCircle2 className="w-3 h-3" /> Recommended
-                                    </span>
-                                  ) : (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 font-bold text-[11px]">
-                                      <Clock className="w-3 h-3" /> Awaiting Secretariat Review
-                                    </span>
-                                  )}
-                                </div>
-
-                                <div className="flex items-center gap-1.5">
-                                  <span className="text-slate-400 font-semibold">2. Admin Authorization:</span>
+                                  <span className="text-slate-400 font-semibold">Admin Authorization:</span>
                                   {app.adminApproved ? (
                                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold text-[11px]">
                                       <CheckCircle2 className="w-3 h-3" /> Authorized
@@ -3182,7 +3169,7 @@ export default function AdminPortal() {
                                   onClick={() => handleAdminApproveMember(app.id)}
                                   className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs shadow-lg transition"
                                 >
-                                  {app.adminApproved ? 'AUTHORIZED' : 'AUTHORIZE MEMBERSHIP'}
+                                  AUTHORIZE MEMBERSHIP
                                 </button>
                               </>
                             )}

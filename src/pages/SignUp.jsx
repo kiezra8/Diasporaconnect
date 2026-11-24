@@ -234,7 +234,7 @@ export default function SignUp() {
               <h1 className="text-3xl font-black tracking-tight">Application sent</h1>
               {appId && <p className="text-sm font-mono text-slate-500 mt-2">{appId}</p>}
               <div className="mt-8 w-full max-w-sm space-y-2 text-left">
-                {[['Details', true], ['Secretary review', false], ['Admin approval', false]].map(([label, done]) => (
+                {[['Details', true], ['Admin approval', false]].map(([label, done]) => (
                   <div key={label} className="flex items-center gap-3 p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm">
                     {done ? <CheckCircle2 className="w-5 h-5 text-emerald-600" /> : <Clock className="w-5 h-5 text-amber-500" />}
                     <span className="font-semibold">{label}</span>

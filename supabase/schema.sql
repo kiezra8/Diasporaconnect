@@ -1279,35 +1279,28 @@ begin
   return case when p_action = 'delete' then 'Deleted.' else 'Saved.' end;
 end $$;
 
--- Membership applications: Secretary vetting + Admin approval; applicants change only contact details
+-- Membership applications: only the Admin approves or rejects; applicants change only contact details
 create or replace function public.guard_application() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
-  sec_was boolean := case when tg_op = 'UPDATE' then coalesce(public.jbool(old.data->>'secretaryApproved'), false) else false end;
   adm_was boolean := case when tg_op = 'UPDATE' then coalesce(public.jbool(old.data->>'adminApproved'), false) else false end;
-  sec_now boolean := coalesce(public.jbool(new.data->>'secretaryApproved'), false);
   adm_now boolean := coalesce(public.jbool(new.data->>'adminApproved'), false);
 begin
   if tg_op = 'UPDATE' then new.user_id := old.user_id; end if;   -- the login an application belongs to never changes
   if auth.uid() is null or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
-  if not public.sacco_records() then
+  if not public.is_admin() then
     if tg_op = 'INSERT' then raise exception 'Use the sign-up page to apply.'; end if;
+    if new.user_id is distinct from auth.uid() then return old; end if;   -- other staff change nothing
     new.data := old.data || jsonb_strip_nulls(jsonb_build_object(
       'fullName', new.data->'fullName', 'phone', new.data->'phone', 'photoUrl', new.data->'photoUrl'));
     return new;
   end if;
-  if ((sec_now and not sec_was) or (adm_now and not adm_was)) and new.user_id = auth.uid() then
+  if adm_now and not adm_was and new.user_id = auth.uid() then
     raise exception 'You cannot approve your own application.';
   end if;
-  if sec_now and not sec_was and not (public.has_task('member_registration') or public.has_task('kyc_review')) then
-    raise exception 'Only the Secretary (member registration) can vet applications.';
-  end if;
-  if adm_now and not adm_was and not public.is_admin() then
-    raise exception 'Only the Admin can authorise a new member.';
-  end if;
   if new.data->>'status' = 'APPROVED' and (tg_op = 'INSERT' or old.data->>'status' is distinct from 'APPROVED')
-     and not (sec_now and adm_now and coalesce(new.data->>'memberId', '') <> '') then
-    raise exception 'An application is approved only after both the Secretary and the Admin approve it.';
+     and not (adm_now and coalesce(new.data->>'memberId', '') <> '') then
+    raise exception 'An application is approved only by the Admin.';
   end if;
   return new;
 end $$;
@@ -1622,7 +1615,7 @@ update public.profiles p set kyc_exempt = true
  where p.role = 'MEMBER' and p.member_id is not null and not p.kyc_exempt
    and not exists (select 1 from public.member_applications a where a.member_id = p.member_id);
 
--- When Secretary + Admin approve an application, the applicant's login is linked to the new member
+-- When the Admin approves an application, the applicant's login is linked to the new member
 create or replace function public.on_application_approved() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
@@ -1642,7 +1635,7 @@ create trigger on_application_approved after insert or update on public.member_a
   for each row execute function public.on_application_approved();
 
 -- ════════════════════════════════════════════════════════════════════════════
---  6. SIGN-UP: an application needs the personal details; Secretary and Admin approve it
+--  6. SIGN-UP: an application needs the personal details; the Admin approves it
 -- ════════════════════════════════════════════════════════════════════════════
 create or replace function public.submit_membership_application(p_user_id uuid, p_application jsonb)
 returns text

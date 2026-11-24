@@ -278,7 +278,7 @@ export default function SignIn() {
           </form>
         )}
 
-        {/* ── 4. PENDING APPROVAL (SECRETARY & ADMIN) ── */}
+        {/* ── 4. PENDING APPROVAL (ADMIN) ── */}
         {mode === 'pending_approval' && (
           <div className="space-y-5 text-center">
             <div className="w-14 h-14 rounded-2xl bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto shadow-sm">
@@ -290,7 +290,7 @@ export default function SignIn() {
               </span>
               <h2 className="text-lg font-black text-slate-900 dark:text-white mt-2">Awaiting Official Review</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                Your application is with the <strong>Secretary</strong> and <strong>Admin</strong>. Once both approve, sign in with your email and password.
+                Your application is with the <strong>Admin</strong>. Once approved, you can sign in.
               </p>
             </div>
 
@@ -305,8 +305,7 @@ export default function SignIn() {
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Approval steps:</span>
               {[
                 { label: '1. Application Submitted', done: true, who: '' , doneText: 'Complete', waitText: '' },
-                { label: '2. Secretary Vetting', done: !!activeRegApp?.secretaryApproved, who: 'Secretary', doneText: 'Approved', waitText: 'Under Review' },
-                { label: '3. Admin Final Authorization', done: !!activeRegApp?.adminApproved, who: 'System Admin', doneText: 'Authorized', waitText: 'Awaiting Authorization' },
+                { label: '2. Admin Authorization', done: !!activeRegApp?.adminApproved, who: 'System Admin', doneText: 'Authorized', waitText: 'Awaiting Authorization' },
               ].map(s => (
                 <div key={s.label} className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
                   <div className="flex items-center gap-2.5">
