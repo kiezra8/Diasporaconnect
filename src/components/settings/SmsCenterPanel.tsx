@@ -17,7 +17,7 @@ export default function SmsCenterPanel({ onNotify }: Props) {
     return () => window.removeEventListener('dc_storage_update', r);
   }, []);
 
-  const save = (s: SmsSettings) => { setSettings(s); SaccoFarmStore.saveSmsSettings(s); };
+  const save = (s: SmsSettings) => { SaccoFarmStore.saveSmsSettings(s); setSettings(s); };
 
   const sendBroadcast = (e: React.FormEvent) => {
     e.preventDefault();

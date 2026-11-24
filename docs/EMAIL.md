@@ -7,6 +7,19 @@ these automatically. You only need to set it up once, in this order.
 `diasporaconnectt.com`. So right now emails from the SACCO would go to spam, anyone could fake them,
 and `info@diasporaconnectt.com` cannot receive mail. Steps 1 and 2 fix that.
 
+## Quick way: one command
+
+If you use Resend and `diasporaconnectt.com` is verified there, run this in the project folder. It does steps 3 to 5
+for you: sender "Diaspora Connect", the code emails, 6-digit codes and the authenticator app.
+
+```
+node supabase/setup-email.mjs
+node supabase/setup-email.mjs --check
+node supabase/setup-email.mjs --test you@mail.com
+```
+
+It asks for a Supabase access token and a Resend API key, and saves neither.
+
 ---
 
 ## Step 1: an email sending service
@@ -76,7 +89,7 @@ Leave **Magic Link** and **Invite user** as they are; the app doesn't use them.
 | same page | Email OTP expiration | `3600` (1 hour) |
 | same page | Minimum password length | `10`, and require letters and digits |
 | Authentication → **URL Configuration** | Site URL | `https://diasporaconnectt.com` |
-| same page | Redirect URLs | `https://diasporaconnectt.com/signin` and `https://diasporaconnectt.com/reset-password` (add `http://localhost:5173/**` while testing) |
+| same page | Redirect URLs | `https://diasporaconnectt.com/signin` and `https://diasporaconnectt.com/reset-password` (add `http://localhost:3000/**` while testing) |
 | Authentication → **Rate Limits** | Emails sent per hour | raise to what your sending service allows (e.g. `100`+) |
 
 ## Step 6 (optional): receive mail at info@diasporaconnectt.com

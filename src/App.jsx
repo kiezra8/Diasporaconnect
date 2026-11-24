@@ -4,6 +4,7 @@ import Navbar from './components/Navbar';
 import ScrollToTop from './components/ScrollToTop';
 import GlobalBottomNav from './components/GlobalBottomNav';
 
+import IdleLock from './components/IdleLock';
 import Home from './pages/Home';
 import About from './pages/About';
 import Mission from './pages/Mission';
@@ -72,6 +73,7 @@ export default function App() {
   return (
     <>
       <ScrollToTop />
+      <IdleLock />
 
       {/* Render Public Navbar ONLY on marketing/public pages */}
       {!isPortalRoute && <Navbar />}

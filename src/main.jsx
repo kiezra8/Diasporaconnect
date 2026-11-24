@@ -24,6 +24,10 @@ const applySession = () => {
 applySession();
 window.addEventListener('dc_auth_change', applySession);
 
+// The person closed the reason box: the action simply does not happen
+window.addEventListener('error', (e) => { if (e.error?.name === 'ActionCancelled') e.preventDefault(); });
+window.addEventListener('unhandledrejection', (e) => { if (e.reason?.name === 'ActionCancelled') e.preventDefault(); });
+
 // The database refused a change (not allowed for this user): say so; the real data is put back
 let lastRejection = '';
 window.addEventListener('dc_db_rejected', (e) => {

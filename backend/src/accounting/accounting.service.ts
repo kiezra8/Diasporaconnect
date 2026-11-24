@@ -198,7 +198,7 @@ export class AccountingService {
   async seedStandardChartOfAccounts() {
     const standardAccounts = [
       // 1000 - ASSETS
-      { code: '1010', name: 'Operating Cash & Bank (Centenary / Stanbic)', category: 'ASSET' as const },
+      { code: '1010', name: 'Operating Cash & Bank', category: 'ASSET' as const },
       { code: '1020', name: 'MTN Mobile Money Merchant Holding', category: 'ASSET' as const },
       { code: '1030', name: 'Airtel Money Merchant Holding', category: 'ASSET' as const },
       { code: '1050', name: 'Member Loan Portfolio Receivable', category: 'ASSET' as const },

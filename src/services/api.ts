@@ -126,6 +126,13 @@ export const api = {
       if (fresh.session?.access_token) token = fresh.session.access_token;
     }
 
+    // Members: only if they turned two-step login on
+    if (profile.role === 'MEMBER' && await api.needsMfaStepUp()) {
+      const { data: factors } = await supabase.auth.mfa.listFactors();
+      const verified = (factors?.totp || [])[0];
+      if (verified) throw new AuthFlowError('MFA_REQUIRED', 'Enter the 6-digit code from your authenticator app.', { factorId: verified.id, userId });
+    }
+
     if (profile.role === 'MEMBER' && !profile.member_id) {
       const { data: app } = await supabase.from('member_applications').select('id,data,status')
         .eq('user_id', userId).order('seq', { ascending: false }).limit(1).maybeSingle();
@@ -180,16 +187,19 @@ export const api = {
     if (password.length < 10 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
       throw new Error('Password: at least 10 characters, with letters and numbers.');
     }
+    // checked first, so nothing is created when it is not allowed
+    const { error: prepErr } = await supabase.rpc('staff_prepare_member_login', { p_email: e });
+    if (prepErr) throw new Error(prepErr.code === 'PGRST202' ? 'Run the latest supabase/schema.sql in Supabase first.' : prepErr.message);
+    const code = `${crypto.randomUUID()}${crypto.randomUUID()}`;
     const temp = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'dc-member-login-create' },
     });
     const { data, error } = await temp.auth.signUp({
-      email: e, password, options: { data: { full_name: fullName, phone } },
+      email: e, password, options: { data: { full_name: fullName, phone, staff_code: code } },
     });
     if (error) throw new Error(/registered|exists/i.test(error.message) ? `${e} already has a login.` : error.message);
     if (!data.user || (data.user.identities && data.user.identities.length === 0)) throw new Error(`${e} already has a login.`);
-    if (data.session) await temp.auth.signOut();
-    const { error: actErr } = await supabase.rpc('staff_activate_member_login', { p_email: e });
+    const { error: actErr } = await supabase.rpc('staff_activate_member_login', { p_email: e, p_code: code });
     if (actErr) throw new Error(actErr.message);
   },
 
@@ -224,6 +234,26 @@ export const api = {
     const { data } = await supabase.auth.getSession();
     if (!data.session) throw new Error('Your sign-in expired. Please sign in again.');
     return api.completeSignIn(data.session.user.id, data.session.access_token);
+  },
+
+  // ── Two-step login chosen by a member (Settings) ──
+  async twoStepOn(): Promise<boolean> {
+    const { data, error } = await supabase.auth.mfa.listFactors();
+    if (error) throw new Error(error.message);
+    return (data?.totp || []).length > 0;
+  },
+  async confirmTwoStep(factorId: string, code: string) {
+    const { error } = await supabase.auth.mfa.challengeAndVerify({ factorId, code });
+    if (error) throw new Error(/invalid|expired/i.test(error.message) ? 'That code is wrong or has expired. Try the newest code.' : error.message);
+  },
+  async turnOffTwoStep(code: string) {
+    const { data } = await supabase.auth.mfa.listFactors();
+    const factor = (data?.totp || [])[0];
+    if (!factor) return;
+    await api.confirmTwoStep(factor.id, code); // proves it is really them
+    const { error } = await supabase.auth.mfa.unenroll({ factorId: factor.id });
+    if (error) throw new Error(error.message);
+    await supabase.auth.refreshSession();
   },
 
   // ── Forgot password ──────────────────────────────────────────────────────
@@ -306,7 +336,7 @@ export const api = {
     if (q.includes('deposit') || q.includes('pay')) {
       return {
         isGrounded: true,
-        answer: 'Deposits are accepted via MTN Mobile Money, Airtel Money merchant codes, or direct bank transfer. Submit your payment reference and receipt in the Member Portal for Accountant verification.',
+        answer: 'Place a deposit order and the payment details are sent to you in the chat. Submit your payment reference and receipt in the Member Portal for Accountant verification.',
         sourceArticle: 'Official Deposit Guidelines',
       };
     }

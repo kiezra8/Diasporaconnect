@@ -72,15 +72,28 @@ language sql stable as $$
   select coalesce(auth.jwt()->>'aal', '') = 'aal2'
 $$;
 
+-- Members: two-step login is their choice. Once they turn it on, the password alone opens nothing.
+create or replace function public.two_step_ok() returns boolean
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if public.mfa_ok() then return true; end if;
+  if to_regclass('auth.mfa_factors') is null then return true; end if;
+  return not exists (select 1 from auth.mfa_factors where user_id = auth.uid() and status::text = 'verified');
+end $$;
+-- stops here, changing nothing, if this project does not let the database read who has two-step login
+do $$ begin
+  if to_regclass('auth.mfa_factors') is not null then perform 1 from auth.mfa_factors limit 1; end if;
+end $$;
+
 -- Helpers used by the access rules (security definer so they can read profiles)
 create or replace function public.my_role() returns public.app_role
 language sql stable security definer set search_path = public as $$
-  select role from public.profiles where id = auth.uid() and active and (role = 'MEMBER' or public.mfa_ok())
+  select role from public.profiles where id = auth.uid() and active and (case when role = 'MEMBER' then public.two_step_ok() else public.mfa_ok() end)
 $$;
 
 create or replace function public.my_member_id() returns text
 language sql stable security definer set search_path = public as $$
-  select member_id from public.profiles where id = auth.uid() and active
+  select member_id from public.profiles where id = auth.uid() and active and public.two_step_ok()
 $$;
 
 create or replace function public.is_staff() returns boolean
@@ -455,6 +468,21 @@ create table if not exists public.feed_inventory (
   updated_by     uuid default auth.uid()
 );
 
+-- In-app chat: one conversation per member. Photos and voice notes are kept in Storage (bucket "chat").
+create table if not exists public.chat_messages (
+  id          text primary key,
+  seq         bigint generated always as identity unique,
+  data        jsonb not null,
+  member_id   text,
+  request_id  text generated always as (data->>'requestId') stored,
+  kind        text generated always as (data->>'kind') stored,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  updated_by  uuid default auth.uid()
+);
+create index if not exists chat_member_idx on public.chat_messages (member_id, seq desc);
+create index if not exists chat_request_idx on public.chat_messages (request_id);
+
 -- ════════════════════════════════════════════════════════════════════════════
 --  4. WHO MAY DO WHAT (same task list the Admin manages in Settings)
 -- ════════════════════════════════════════════════════════════════════════════
@@ -469,6 +497,7 @@ language sql immutable as $$
   select case p_task
     when 'verify_payments'     then array['ACCOUNTANT']
     when 'approve_payments'    then array['ADMIN']
+    when 'payment_instructions' then array['ADMIN']
     when 'record_income'       then array['ACCOUNTANT']
     when 'record_expenses'     then array['ACCOUNTANT']
     when 'post_journals'       then array['ACCOUNTANT']
@@ -528,6 +557,17 @@ $$;
 create or replace function public.farm_writer() returns boolean
 language sql stable security definer set search_path = public as $$
   select public.has_any_task(array['milk_recording','herd_register','animal_health','feeds_stock','breeding'])
+$$;
+
+-- Chat: the Secretary and the Admin see every conversation
+create or replace function public.chat_desk() returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce(public.my_role() in ('ADMIN', 'SECRETARY'), false)
+$$;
+-- Payment numbers: only the Admin, or whoever the Admin assigns "Send payment details"
+create or replace function public.pay_desk() returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.has_task('payment_instructions')
 $$;
 
 create or replace function public.is_approved_member() returns boolean
@@ -700,12 +740,14 @@ create or replace function public.clean_member_request() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare nm text; mine text := public.my_member_id();
 begin
-  if auth.uid() is null or public.is_staff() then return new; end if;
+  if auth.uid() is null or public.is_staff() or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
   select data->>'name' into nm from public.members where member_id = mine;
   new.data := new.data || jsonb_build_object('memberId', mine, 'memberName', coalesce(nm, new.data->>'memberName'));
   if tg_table_name = 'payment_requests' then
     new.data := (new.data - 'verifiedBy' - 'verifiedAt' - 'approvedBy' - 'approvedAt' - 'rejectionReason' - 'postedTransactionId')
-             || jsonb_build_object('status', 'PENDING_VERIFICATION');
+             || jsonb_build_object('status', 'PENDING_VERIFICATION', 'viaChat', true);
+    -- once payment has been arranged in the chat, the order itself can no longer be altered
+    if tg_op = 'UPDATE' and (old.data ? 'payTo' or old.data ? 'tid') then new.data := old.data; end if;
     if coalesce(public.jnum(new.data->>'amount'), 0) <= 0 then raise exception 'The amount must be more than zero.'; end if;
   elsif tg_table_name = 'kyc_submissions' then
     new.data := (new.data - 'reviewedBy' - 'reviewedAt' - 'rejectionReason') || jsonb_build_object('status', 'PENDING');
@@ -752,6 +794,25 @@ drop trigger if exists guard_kyc_review on public.kyc_submissions;
 create trigger guard_kyc_review before insert or update on public.kyc_submissions
   for each row execute function public.guard_kyc_review();
 
+-- Filled in only by the chat (payment details sent, transaction ID, payout, receipt); a save from
+-- anywhere else keeps what the chat recorded.
+create or replace function public.keep_chat_fields() returns trigger
+language plpgsql as $$
+declare k text;
+begin
+  if auth.uid() is null or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
+  foreach k in array array['payTo','payToBy','tid','tidAt','payoutTid','payoutAt','payoutBy','receivedAt'] loop
+    if tg_op = 'UPDATE' and old.data ? k then new.data := jsonb_set(new.data, array[k], old.data->k);
+    else new.data := new.data - k; end if;
+  end loop;
+  if tg_op = 'UPDATE' and old.data ? 'viaChat' then new.data := jsonb_set(new.data, '{viaChat}', old.data->'viaChat'); end if;
+  if tg_op = 'UPDATE' and old.data ? 'tid' and old.data ? 'reference' then new.data := jsonb_set(new.data, '{reference}', old.data->'reference'); end if;
+  return new;
+end $$;
+drop trigger if exists a_keep_chat_fields on public.payment_requests;
+create trigger a_keep_chat_fields before insert or update on public.payment_requests
+  for each row execute function public.keep_chat_fields();
+
 -- Deposits / withdrawals: verify first, then approve, each by the person assigned that task
 create or replace function public.guard_payment_workflow() returns trigger
 language plpgsql security definer set search_path = public as $$
@@ -766,6 +827,9 @@ begin
   if now_status = 'VERIFIED_AWAITING_ADMIN' then
     if not public.has_task('verify_payments') then
       raise exception 'Only the person assigned "Verify member payments" can verify this request.';
+    end if;
+    if coalesce(public.jbool(new.data->>'viaChat'), false) and new.data->>'kind' = 'DEPOSIT' and coalesce(new.data->>'tid', '') = '' then
+      raise exception 'The member has not sent the transaction ID in the chat yet.';
     end if;
   elsif now_status = 'APPROVED' then
     if not public.has_task('approve_payments') then
@@ -856,6 +920,126 @@ drop trigger if exists guard_application on public.member_applications;
 create trigger guard_application before insert or update on public.member_applications
   for each row execute function public.guard_application();
 
+-- ── Chat rules ──
+create or replace function public.guard_chat() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  p record; r jsonb; k text := new.data->>'kind'; rid text := nullif(new.data->>'requestId', '');
+  mine text := public.my_member_id(); as_member boolean; path text := new.data->>'path';
+begin
+  new.created_at := now(); new.updated_at := now();
+  if auth.uid() is null or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then
+    new.member_id := new.data->>'memberId';
+    return new;
+  end if;
+  new.updated_by := auth.uid();
+  new.data := regexp_replace(new.data::text, '[<>]', '', 'g')::jsonb;
+  if octet_length(new.data::text) > 12000 then raise exception 'This message is too long.'; end if;
+  select role, coalesce(nullif(full_name, ''), email) as name into p from public.profiles where id = auth.uid() and active;
+
+  -- a staff member who is also a SACCO member writes in their own conversation as a member
+  as_member := not public.is_staff() or (new.data->>'from' = 'MEMBER' and public.is_own_member(new.data->>'memberId'));
+  if as_member and public.is_staff() then mine := new.data->>'memberId'; end if;
+  if as_member then
+    if mine is null then raise exception 'Only members can use the chat.'; end if;
+    new.data := new.data || jsonb_build_object('memberId', mine, 'from', 'MEMBER', 'senderRole', 'MEMBER');
+    if k not in ('text', 'image', 'voice', 'tid', 'received') then raise exception 'This message is not allowed.'; end if;
+  else
+    new.data := new.data || jsonb_build_object('from', 'STAFF', 'senderRole', p.role::text);
+    if k not in ('text', 'image', 'voice', 'payment_details', 'payout') then raise exception 'This message is not allowed.'; end if;
+    if k in ('payment_details', 'payout') and not public.pay_desk() then
+      raise exception 'Only the Admin (or the person the Admin assigns) can send payment details.';
+    end if;
+  end if;
+  new.data := new.data || jsonb_build_object('senderName', p.name, 'at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
+  new.member_id := new.data->>'memberId';
+  if not exists (select 1 from public.members where member_id = new.member_id) then raise exception 'Member not found.'; end if;
+
+  if rid is not null then
+    select data into r from public.payment_requests where id = rid and member_id = new.member_id;
+    if r is null then raise exception 'This order was not found.'; end if;
+  elsif k in ('tid', 'received', 'payment_details', 'payout') then
+    raise exception 'This message must belong to an order.';
+  end if;
+  if k in ('image', 'voice') and (path is null or split_part(path, '/', 1) <> new.member_id) then
+    raise exception 'The attachment is not valid.';
+  end if;
+  if k in ('payment_details', 'payout') and public.is_own_member(new.member_id) then
+    raise exception 'You cannot handle your own order. Another officer must do it.';
+  end if;
+  if k in ('text', 'payment_details', 'payout', 'tid') and length(trim(coalesce(new.data->>'text', ''))) < 1 then
+    raise exception 'The message is empty.';
+  end if;
+  if k = 'payment_details' and (r->>'kind' <> 'DEPOSIT' or r->>'status' <> 'PENDING_VERIFICATION') then
+    raise exception 'Payment details can only be sent for a deposit that is waiting.';
+  elsif k = 'tid' and (r->>'kind' <> 'DEPOSIT' or r->>'status' <> 'PENDING_VERIFICATION' or not (r ? 'payTo')) then
+    raise exception 'Wait for the payment details before sending the transaction ID.';
+  elsif k = 'tid' and exists (select 1 from public.payment_requests o where o.id <> rid and o.status <> 'REJECTED'
+                                and upper(trim(o.data->>'tid')) = upper(trim(new.data->>'text'))) then
+    raise exception 'This transaction ID has already been used for another deposit.';
+  elsif k = 'payout' and (r->>'kind' <> 'WITHDRAWAL' or r->>'status' <> 'APPROVED') then
+    raise exception 'A withdrawal is paid out only after it is approved.';
+  elsif k = 'received' and (r->>'kind' <> 'WITHDRAWAL' or not (r ? 'payoutTid')) then
+    raise exception 'This withdrawal has not been paid out yet.';
+  end if;
+  return new;
+end $$;
+drop trigger if exists guard_chat on public.chat_messages;
+create trigger guard_chat before insert on public.chat_messages for each row execute function public.guard_chat();
+
+drop trigger if exists chat_append_only on public.chat_messages;
+create or replace function public.chat_is_append_only() returns trigger
+language plpgsql as $$
+begin
+  if auth.uid() is not null then raise exception 'Chat messages cannot be changed or deleted.'; end if;
+  return coalesce(new, old);
+end $$;
+create trigger chat_append_only before update or delete on public.chat_messages
+  for each row execute function public.chat_is_append_only();
+
+-- What happens in the chat is recorded on the order
+create or replace function public.chat_to_order() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare add jsonb; t text := trim(new.data->>'text');
+begin
+  add := case new.kind
+    when 'payment_details' then jsonb_build_object('payTo', t, 'payToBy', new.data->>'senderName')
+    when 'tid'      then jsonb_build_object('tid', t, 'reference', t, 'tidAt', new.data->>'at')
+    when 'payout'   then jsonb_build_object('payoutTid', t, 'payoutAt', new.data->>'at', 'payoutBy', new.data->>'senderName')
+    when 'received' then jsonb_build_object('receivedAt', new.data->>'at')
+  end;
+  if add is not null and new.request_id is not null then
+    perform set_config('app.bypass_guard', 'on', true);
+    update public.payment_requests set data = data || add where id = new.request_id;
+    perform set_config('app.bypass_guard', 'off', true);
+  end if;
+  return new;
+end $$;
+drop trigger if exists chat_to_order on public.chat_messages;
+create trigger chat_to_order after insert on public.chat_messages for each row execute function public.chat_to_order();
+
+-- A member's deposit / withdrawal order goes straight into their chat, and so does the decision
+create or replace function public.order_to_chat() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare k text; mid text;
+begin
+  if not coalesce(public.jbool(new.data->>'viaChat'), false) then return new; end if;
+  if tg_op = 'INSERT' then k := 'order'; mid := 'CHT-' || new.id;
+  elsif new.status is distinct from old.status then k := 'status'; mid := 'CHT-' || new.id || '-' || new.status;
+  else return new; end if;
+  perform set_config('app.bypass_guard', 'on', true);
+  insert into public.chat_messages (id, data) values (mid, jsonb_strip_nulls(jsonb_build_object(
+    'id', mid, 'memberId', new.data->>'memberId', 'from', case when k = 'order' then 'MEMBER' else 'SYSTEM' end,
+    'senderName', case when k = 'order' then new.data->>'memberName' else 'Diaspora Connect' end, 'kind', k, 'requestId', new.id,
+    'text', case when k = 'status' then new.status end,
+    'reason', case when new.status = 'REJECTED' then new.data->>'rejectionReason' end,
+    'at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')))) on conflict (id) do nothing;
+  perform set_config('app.bypass_guard', 'off', true);
+  return new;
+end $$;
+drop trigger if exists order_to_chat on public.payment_requests;
+create trigger order_to_chat after insert or update on public.payment_requests for each row execute function public.order_to_chat();
+
 -- Only the Admin can reopen a closed month
 create or replace function public.guard_period_reopen() returns trigger
 language plpgsql security definer set search_path = public as $$
@@ -873,8 +1057,8 @@ create trigger guard_period_reopen before update on public.period_closes
 create or replace function public.guard_profile_edit() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
-  -- KYC exemption is decided in Supabase only: nobody can change it through the app
-  if auth.uid() is not null then new.kyc_exempt := old.kyc_exempt; end if;
+  -- KYC exemption is decided by the database only: nobody can change it through the app
+  if auth.uid() is not null and coalesce(current_setting('app.bypass_guard', true), '') <> 'on' then new.kyc_exempt := old.kyc_exempt; end if;
   if auth.uid() is null or public.is_admin() or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then
     return new;
   end if;
@@ -918,7 +1102,8 @@ begin
   select member_id into m from public.members where email = lower(p.email) order by seq limit 1;
   if m is not null then
     perform set_config('app.bypass_guard', 'on', true);
-    update public.profiles set member_id = m where id = p_user;
+    -- already in the SACCO's records (added by the Admin or Secretary): no KYC
+    update public.profiles set member_id = m, kyc_exempt = true where id = p_user;
     perform set_config('app.bypass_guard', 'off', true);
   end if;
 end $$;
@@ -1005,7 +1190,7 @@ begin
   if auth.uid() is not null and not public.is_staff() then return new; end if;
   if new.email is not null and new.email <> '' then
     perform set_config('app.bypass_guard', 'on', true);
-    update public.profiles p set member_id = new.member_id
+    update public.profiles p set member_id = new.member_id, kyc_exempt = true
      where p.email = new.email and p.role = 'MEMBER' and p.member_id is null
        and exists (select 1 from auth.users u where u.id = p.id and u.email_confirmed_at is not null);
     perform set_config('app.bypass_guard', 'off', true);
@@ -1015,6 +1200,11 @@ end $$;
 drop trigger if exists link_new_member on public.members;
 create trigger link_new_member after insert or update on public.members
   for each row execute function public.link_new_member();
+
+-- Members already linked before this rule existed (added by staff, no sign-up application)
+update public.profiles p set kyc_exempt = true
+ where p.role = 'MEMBER' and p.member_id is not null and not p.kyc_exempt
+   and not exists (select 1 from public.member_applications a where a.member_id = p.member_id);
 
 -- When Secretary + Admin approve an application, the applicant's login is linked to the new member
 create or replace function public.on_application_approved() returns trigger
@@ -1094,29 +1284,50 @@ begin
   return app_id;
 end $$;
 
--- Secretary / Admin registers a member and gives them an email + password to sign in with.
--- The app creates the login (normal sign-up), then this marks its email as confirmed so the
--- member can sign in straight away. Only for a brand-new login that has never been used and
--- is not a staff email, so it cannot be used to take over an account or create staff.
-create or replace function public.staff_activate_member_login(p_email text) returns void
+-- Secretary / Admin gives a member an email + password to sign in with. Two steps around the
+-- normal sign-up: "prepare" checks it is allowed, "activate" confirms the new login. A one-time
+-- code ties both together, so a login somebody else made with that email is never activated.
+drop function if exists public.staff_activate_member_login(text);
+create or replace function public.staff_prepare_member_login(p_email text) returns void
 language plpgsql security definer set search_path = public as $$
 declare u record; e text := lower(trim(coalesce(p_email, '')));
 begin
   if not public.has_task('member_registration') then
     raise exception 'Only the Secretary or Admin can create member logins.';
   end if;
-  select id, created_at, email_confirmed_at, last_sign_in_at into u from auth.users where lower(email) = e;
-  if not found then raise exception 'No login was created for %.', e; end if;
-  if u.email_confirmed_at is not null or u.last_sign_in_at is not null or u.created_at < now() - interval '15 minutes' then
-    raise exception '% already has a login. The member can use "Forgot password?" on the sign-in page.', e;
-  end if;
   if exists (select 1 from public.staff where lower(email) = e) then
     raise exception '% is a staff email. Staff logins are created by the Admin in Supabase.', e;
   end if;
-  if exists (select 1 from public.profiles where id = u.id and role <> 'MEMBER') then
-    raise exception '% is not a member login.', e;
+  select id, email_confirmed_at, last_sign_in_at into u from auth.users where lower(email) = e;
+  if not found then return; end if;
+  if u.email_confirmed_at is not null or u.last_sign_in_at is not null then
+    raise exception '% already has a login. The member can use "Forgot password?" on the sign-in page.', e;
   end if;
-  update auth.users set email_confirmed_at = now() where id = u.id;   -- links the member record by email
+  if exists (select 1 from public.member_applications where user_id = u.id) then
+    raise exception '% has already applied on the website. Approve the application instead.', e;
+  end if;
+  delete from auth.users where id = u.id;   -- an unfinished sign-up that was never confirmed or used
+end $$;
+
+create or replace function public.staff_activate_member_login(p_email text, p_code text) returns void
+language plpgsql security definer set search_path = public as $$
+declare u record; e text := lower(trim(coalesce(p_email, '')));
+begin
+  if not public.has_task('member_registration') then
+    raise exception 'Only the Secretary or Admin can create member logins.';
+  end if;
+  select id, created_at, email_confirmed_at, raw_user_meta_data->>'staff_code' as code into u from auth.users where lower(email) = e;
+  if not found then raise exception 'No login was created for %.', e; end if;
+  if length(coalesce(p_code, '')) < 20 or u.code is distinct from p_code or u.created_at < now() - interval '15 minutes' then
+    raise exception '% already has a login. The member can use "Forgot password?" on the sign-in page.', e;
+  end if;
+  if exists (select 1 from public.staff where lower(email) = e)
+     or exists (select 1 from public.profiles where id = u.id and role <> 'MEMBER') then
+    raise exception '% is a staff email. Staff logins are created by the Admin in Supabase.', e;
+  end if;
+  if u.email_confirmed_at is null then
+    update auth.users set email_confirmed_at = now() where id = u.id;   -- links the member record by email
+  end if;
 end $$;
 
 -- ════════════════════════════════════════════════════════════════════════════
@@ -1127,7 +1338,7 @@ declare t text;
 begin
   foreach t in array array['profiles','members','member_applications','kyc_submissions','payment_requests','share_conversions','loans',
     'transactions','investors','dividends','period_closes','sms_messages','audit_log','staff','task_assignments','app_settings',
-    'mobile_money_payments','cattle','milk_logs','cow_milk_records','health_records','breeding_records','feed_inventory']
+    'mobile_money_payments','chat_messages','cattle','milk_logs','cow_milk_records','health_records','breeding_records','feed_inventory']
   loop
     execute format('alter table public.%I enable row level security', t);
   end loop;
@@ -1239,10 +1450,19 @@ create policy member_applications_update on public.member_applications for updat
 create policy member_applications_admin_delete on public.member_applications for delete to authenticated
   using ((select public.is_admin()));
 
--- Audit trail: everyone signed in adds entries (stamped with their real identity); Admin and Board read
+-- Chat: a member sees and writes their own conversation; Secretary and Admin all of them;
+-- a person assigned "Send payment details" only the messages about orders
+create policy chat_read on public.chat_messages for select to authenticated
+  using (member_id = (select public.my_member_id()) or (select public.chat_desk()) or ((select public.is_staff()) and public.is_own_member(member_id))
+         or (request_id is not null and (select public.pay_desk())));
+create policy chat_insert on public.chat_messages for insert to authenticated
+  with check ((not (select public.is_staff()) and member_id = (select public.my_member_id())) or (select public.chat_desk()) or ((select public.is_staff()) and public.is_own_member(member_id))
+              or (request_id is not null and (select public.pay_desk())));
+
+-- Audit trail: everyone signed in adds entries (stamped with their real identity) and sees their own; Admin and Board see all
 create policy audit_insert on public.audit_log for insert to authenticated with check (true);
 create policy audit_read on public.audit_log for select to authenticated
-  using ((select public.my_role()) in ('ADMIN', 'BOARD_MEMBER'));
+  using ((select public.my_role()) in ('ADMIN', 'BOARD_MEMBER') or user_id = (select auth.uid()));
 
 -- Privileges: visitors who are not signed in get no tables; nobody can empty a table through the API
 revoke all on all tables in schema public from anon;
@@ -1257,8 +1477,10 @@ revoke execute on function public.apply_directory_role(uuid) from public, anon, 
 revoke execute on function public.set_profile_role(text, public.app_role, boolean) from public, anon, authenticated;
 revoke all on function public.submit_membership_application(uuid, jsonb) from public;
 grant execute on function public.submit_membership_application(uuid, jsonb) to anon, authenticated;
-revoke all on function public.staff_activate_member_login(text) from public, anon;
-grant execute on function public.staff_activate_member_login(text) to authenticated;
+revoke all on function public.staff_prepare_member_login(text) from public, anon;
+grant execute on function public.staff_prepare_member_login(text) to authenticated;
+revoke all on function public.staff_activate_member_login(text, text) from public, anon;
+grant execute on function public.staff_activate_member_login(text, text) to authenticated;
 
 -- ════════════════════════════════════════════════════════════════════════════
 --  8. REALTIME — changes reach every open portal immediately (access rules still apply)
@@ -1271,12 +1493,32 @@ begin
   end if;
   foreach t in array array['profiles','members','member_applications','kyc_submissions','payment_requests','share_conversions','loans',
     'transactions','investors','dividends','period_closes','sms_messages','audit_log','staff','task_assignments','app_settings',
-    'mobile_money_payments','cattle','milk_logs','cow_milk_records','health_records','breeding_records','feed_inventory']
+    'mobile_money_payments','chat_messages','cattle','milk_logs','cow_milk_records','health_records','breeding_records','feed_inventory']
   loop
     if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
       execute format('alter publication supabase_realtime add table public.%I', t);
     end if;
   end loop;
+end $$;
+
+-- ════════════════════════════════════════════════════════════════════════════
+--  8b. CHAT PHOTOS AND VOICE NOTES (private Storage bucket; path = member number / chat|order / file)
+-- ════════════════════════════════════════════════════════════════════════════
+do $$
+begin
+  if to_regclass('storage.objects') is null then return; end if;
+  insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+  values ('chat', 'chat', false, 5242880, array['image/jpeg','audio/webm','audio/mp4','audio/ogg','audio/mpeg'])
+  on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
+  execute 'drop policy if exists dc_chat_read on storage.objects';
+  execute 'drop policy if exists dc_chat_add on storage.objects';
+  execute $p$create policy dc_chat_read on storage.objects for select to authenticated
+    using (bucket_id = 'chat' and (split_part(name, '/', 1) = (select public.my_member_id()) or (select public.chat_desk())
+           or (split_part(name, '/', 2) = 'order' and (select public.pay_desk()))))$p$;
+  execute $p$create policy dc_chat_add on storage.objects for insert to authenticated
+    with check (bucket_id = 'chat' and split_part(name, '/', 2) in ('chat', 'order')
+           and (split_part(name, '/', 1) = (select public.my_member_id()) or (select public.chat_desk())
+           or (split_part(name, '/', 2) = 'order' and (select public.pay_desk()))))$p$;
 end $$;
 
 -- ════════════════════════════════════════════════════════════════════════════

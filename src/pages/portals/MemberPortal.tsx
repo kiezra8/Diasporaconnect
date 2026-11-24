@@ -2,6 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { getSession, setSession, clearSession, api } from '../../services/api';
 import { applyTheme, getTheme } from '../../services/theme';
+import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
+import TwoStepCard from '../../components/settings/TwoStepCard';
+import ExchangeRates from '../../components/ExchangeRates';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import Planning from '../Planning';
 import {
@@ -14,7 +17,6 @@ import {
   getMemberPhoto
 } from '../../services/saccoFarmStore';
 import MemberKycPanel from '../../components/kyc/MemberKycPanel';
-import { database } from '../../services/database';
 import {
   LayoutDashboard,
   Search,
@@ -77,6 +79,7 @@ export default function MemberPortal() {
     try {
       const p = new URLSearchParams(window.location.search).get('tab');
       if (p === 'planning') return 'planning';
+      if (p === 'chat') return 'chat';
       if (p === 'settings') return 'settings';
       if (p === 'kyc') return 'kyc';
     } catch {}
@@ -127,11 +130,6 @@ export default function MemberPortal() {
   // Deposit Form
   const [depositAmount, setDepositAmount] = useState('1000000');
   const [depositMethod, setDepositMethod] = useState<'MTN Mobile Money' | 'Airtel Money' | 'Bank Wire'>('MTN Mobile Money');
-  const [depositRef, setDepositRef] = useState('');
-  // Mobile money "pay now" (MTN MoMo / Airtel Money prompt on the member's phone)
-  const [momoPhone, setMomoPhone] = useState('');
-  const [momoState, setMomoState] = useState<'idle' | 'pending' | 'success' | 'failed'>('idle');
-  const [momoMsg, setMomoMsg] = useState('');
   const [depositNotes, setDepositNotes] = useState('');
   const [depositPurpose, setDepositPurpose] = useState<'savings' | 'shares' | 'welfare' | 'project' | 'other'>('savings');
   const [depositMonthTarget, setDepositMonthTarget] = useState<string>('nov');
@@ -148,8 +146,8 @@ export default function MemberPortal() {
 
   // Withdraw Form
   const [withdrawAmount, setWithdrawAmount] = useState('500000');
-  const [withdrawDestination, setWithdrawDestination] = useState('+256 772 100 200 (MTN Mobile Money)');
-  const [withdrawReason, setWithdrawReason] = useState('Personal Emergency / Family Support');
+  const [withdrawDestination, setWithdrawDestination] = useState('');
+  const [withdrawReason, setWithdrawReason] = useState('');
 
   // Support Chat
   const [supportQuery, setSupportQuery] = useState('');
@@ -173,7 +171,7 @@ export default function MemberPortal() {
     reloadData();
     const handlePortalTabSwitch = (e: any) => {
       const tab = e.detail;
-      if (tab === 'chat') window.dispatchEvent(new CustomEvent('dc_open_chat'));
+      if (tab === 'chat') setActiveTab('chat');
       else if (tab === 'planning') setActiveTab('planning');
       else if (tab === 'dashboard') setActiveTab('overview');
       else if (tab === 'settings') setActiveTab('settings');
@@ -220,6 +218,8 @@ export default function MemberPortal() {
     sharesValue: 0,
     withdrawable: 0
   };
+
+  const chatUnread = useChatUnread(currentMember.memberId || '-');
 
   const getRegisteredPhoto = () => {
     try {
@@ -350,44 +350,9 @@ export default function MemberPortal() {
       notify('Member profile updated successfully!');
     } catch (err) {
       console.error('Error saving profile:', err);
-      notify('Failed to update profile. Please try again.');
+      if ((err as any)?.name !== 'ActionCancelled') notify('Failed to update profile. Please try again.');
     } finally {
       setIsSavingProfile(false);
-    }
-  };
-
-  // Pay now: the SACCO server sends a payment prompt to the phone; once the member enters their PIN the
-  // provider confirms the money and the request goes straight to the Admin (no manual reference needed)
-  const handlePayNow = async () => {
-    const amt = Number(depositAmount);
-    if (!amt || amt < 500) { setMomoState('failed'); setMomoMsg('Enter the amount first (minimum UGX 500).'); return; }
-    const phone = momoPhone || currentMember.phone;
-    setMomoState('pending');
-    setMomoMsg('Sending the payment prompt to your phone…');
-    try {
-      const started = await database.startMobileMoney({
-        provider: depositMethod === 'Airtel Money' ? 'AIRTEL' : 'MTN',
-        phone, amount: amt, memberId: currentMember.memberId, purpose: depositPurpose,
-        month: depositPurpose === 'savings' ? depositMonthTarget : undefined,
-        otherLabel: depositPurpose === 'other' ? depositOtherPurpose : undefined,
-      });
-      setMomoMsg(started.message || 'Check your phone and enter your Mobile Money PIN to approve.');
-      for (let i = 0; i < 30; i++) {
-        await new Promise(res => setTimeout(res, 5000));
-        const s = await database.checkMobileMoney(started.id);
-        if (s.status === 'SUCCESSFUL') {
-          setMomoState('success');
-          setMomoMsg(`Payment received. Request ${s.requestId || ''} is with the Admin for approval — you will get an SMS.`);
-          reloadData();
-          return;
-        }
-        if (s.status === 'FAILED') { setMomoState('failed'); setMomoMsg(s.reason || 'The payment was declined or cancelled.'); return; }
-      }
-      setMomoState('failed');
-      setMomoMsg('No confirmation yet. If money left your account, it will appear once the provider confirms it.');
-    } catch (err: any) {
-      setMomoState('failed');
-      setMomoMsg(err.message || 'Mobile money is unavailable right now.');
     }
   };
 
@@ -403,7 +368,6 @@ export default function MemberPortal() {
       purpose: depositPurpose,
       amount: amt,
       method: depositMethod,
-      reference: depositRef || undefined,
       month: depositPurpose === 'savings' ? (depositMonthTarget as MonthKey) : undefined,
       otherLabel: depositPurpose === 'other' ? (depositOtherPurpose || 'Other Special Deposit') : undefined,
       notes: depositNotes || undefined,
@@ -414,7 +378,7 @@ export default function MemberPortal() {
     }
     notify(res.msg);
     setShowDepositModal(false);
-    setDepositRef('');
+    setActiveTab('chat');
     setDepositNotes('');
     setDepositOtherPurpose('');
     reloadData();
@@ -582,6 +546,7 @@ export default function MemberPortal() {
       return;
     }
     setShowWithdrawModal(false);
+    setActiveTab('chat');
     notify(res.msg);
     reloadData();
   };
@@ -616,7 +581,7 @@ export default function MemberPortal() {
           ...prev,
           {
             sender: 'assistant',
-            text: `Under SACCO bylaws, each ordinary share carries a nominal value of ${SaccoFarmStore.getShareParValue() ? `UGX ${SaccoFarmStore.getShareParValue().toLocaleString()}` : 'the price set by the Admin'}. Deposits via MTN MoMo, Airtel Money, or Bank wire are credited upon verification. For assistance, contact the secretariat at +256 772 100 200.`,
+            text: `Under SACCO bylaws, each ordinary share carries a nominal value of ${SaccoFarmStore.getShareParValue() ? `UGX ${SaccoFarmStore.getShareParValue().toLocaleString()}` : 'the price set by the Admin'}. Deposits are credited upon verification. For assistance, use the chat.`,
             source: 'SACCO Bylaws Article 14'
           }
         ]);
@@ -785,6 +750,18 @@ export default function MemberPortal() {
             </button>
 
             <button
+              onClick={() => { setActiveTab('chat'); setSidebarOpen(false); }}
+              className={`w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
+                activeTab === 'chat'
+                  ? 'bg-emerald-600 text-white shadow-md font-bold'
+                  : isDark ? 'text-slate-300 hover:text-white hover:bg-slate-800/60' : 'text-slate-900 font-bold hover:text-emerald-700 hover:bg-slate-100'
+              }`}
+            >
+              <span className="flex items-center gap-3"><MessageSquare className="w-4 h-4 shrink-0 text-emerald-500" /><span>Chat</span></span>
+              {chatUnread > 0 && <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-600 text-white font-bold">{chatUnread}</span>}
+            </button>
+
+            <button
               onClick={() => { setActiveTab('planning'); setSidebarOpen(false); }}
               className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
                 activeTab === 'planning'
@@ -878,6 +855,11 @@ export default function MemberPortal() {
 
         {/* Main Views */}
         <main className="p-4 md:p-6 space-y-6 flex-1 pb-24 md:pb-6">
+          {/* market rates, refreshed every minute */}
+          <ExchangeRates />
+
+          {activeTab === 'chat' && currentMember.memberId && <ChatPanel memberId={currentMember.memberId} />}
+
           {/* VIEW: OVERVIEW */}
           {activeTab === 'overview' && (
             <div className="space-y-6">
@@ -1392,18 +1374,6 @@ export default function MemberPortal() {
               </div>
 
               <div className="bg-white dark:bg-slate-900 border-2 border-emerald-500/40 dark:border-emerald-600/40 rounded-3xl p-6 shadow-sm space-y-5">
-                {/* Payment Channels Notice */}
-                <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border-2 border-emerald-300 dark:border-emerald-500/30 text-emerald-900 dark:text-emerald-300 text-xs space-y-1">
-                  <p className="font-bold flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400" /> Authorized Collection Channels:
-                  </p>
-                  <ul className="list-disc list-inside space-y-0.5 text-[11px] text-slate-900 dark:text-slate-200 font-bold">
-                    <li><strong className="text-emerald-800 dark:text-emerald-300">MTN Merchant MoMoPay:</strong> 784102 (Diaspora Connect SACCO Ltd)</li>
-                    <li><strong className="text-emerald-800 dark:text-emerald-300">Airtel Money Pay:</strong> 6100234 (Diaspora Connect Farmers)</li>
-                    <li><strong className="text-emerald-800 dark:text-emerald-300">Bank Wire / Transfer:</strong> Account #9030018492019</li>
-                  </ul>
-                </div>
-
                 <form onSubmit={handleDepositSubmit} className="space-y-4">
                   {/* What you are depositing for */}
                   <div>
@@ -1564,49 +1534,19 @@ export default function MemberPortal() {
                       onChange={(e: any) => setDepositMethod(e.target.value)}
                       className="w-full bg-slate-50 dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs font-bold focus:outline-none focus:border-emerald-500"
                     >
-                      <option value="MTN Mobile Money">MTN Mobile Money (MoMoPay 784102)</option>
-                      <option value="Airtel Money">Airtel Money Pay (Merchant 6100234)</option>
+                      <option value="MTN Mobile Money">MTN Mobile Money</option>
+                      <option value="Airtel Money">Airtel Money</option>
                       <option value="Bank Wire">Bank Wire</option>
                     </select>
                   </div>
 
-                  {depositMethod !== 'Bank Wire' && (
-                    <div className="p-3 rounded-2xl border-2 border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/10 space-y-2">
-                      <p className="text-xs font-bold text-slate-900 dark:text-white">Pay now from your phone</p>
-                      <div className="flex flex-col sm:flex-row gap-2">
-                        <input
-                          type="tel"
-                          value={momoPhone || currentMember.phone}
-                          onChange={(e) => setMomoPhone(e.target.value)}
-                          className="flex-1 bg-white dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white text-xs font-mono font-bold"
-                          aria-label="Mobile money number"
-                        />
-                        <button type="button" onClick={handlePayNow} disabled={momoState === 'pending'} className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-black text-xs">
-                          {momoState === 'pending' ? 'WAITING FOR PIN…' : `PAY UGX ${(Number(depositAmount) || 0).toLocaleString()} WITH ${depositMethod === 'Airtel Money' ? 'AIRTEL' : 'MTN'}`}
-                        </button>
-                      </div>
-                      {momoMsg && <p className={`text-[11px] font-bold ${momoState === 'failed' ? 'text-rose-600' : momoState === 'success' ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-700 dark:text-slate-300'}`}>{momoMsg}</p>}
-                      <p className="text-[10px] text-slate-500">Already paid another way? Enter the reference below and submit instead.</p>
-                    </div>
-                  )}
-
                   <div>
-                    <label className="block text-xs font-bold text-slate-900 dark:text-slate-200 mb-1">Payment Reference *</label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="e.g. MTN-891024 or Bank Slip Number"
-                      value={depositRef}
-                      onChange={(e) => setDepositRef(e.target.value)}
-                      className="w-full bg-slate-50 dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs font-mono font-bold focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-900 dark:text-slate-200 mb-1">Notes</label>
+                    <label className="block text-xs font-bold text-slate-900 dark:text-slate-200 mb-1">Reason *</label>
                     <textarea
                       rows={2}
-                      placeholder="Optional notes"
+                      required
+                      minLength={3}
+                      placeholder="Why you are depositing"
                       value={depositNotes}
                       onChange={(e) => setDepositNotes(e.target.value)}
                       className="w-full bg-slate-50 dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-slate-900 dark:text-white text-xs font-bold focus:outline-none focus:border-emerald-500"
@@ -1618,7 +1558,7 @@ export default function MemberPortal() {
                     className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm transition shadow-md active:scale-95 flex items-center justify-center gap-2"
                   >
                     <ArrowDownLeft className="w-4 h-4" />
-                    <span>SUBMIT DEPOSIT REQUEST</span>
+                    <span>SEND DEPOSIT ORDER</span>
                   </button>
                 </form>
               </div>
@@ -1674,9 +1614,11 @@ export default function MemberPortal() {
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-900 dark:text-slate-200 mb-1">Reason for Withdrawal</label>
+                    <label className="block text-xs font-bold text-slate-900 dark:text-slate-200 mb-1">Reason for Withdrawal *</label>
                     <input
                       type="text"
+                      required
+                      minLength={3}
                       value={withdrawReason}
                       onChange={(e) => setWithdrawReason(e.target.value)}
                       className="w-full bg-slate-50 dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs font-bold focus:outline-none focus:border-rose-500"
@@ -1697,7 +1639,7 @@ export default function MemberPortal() {
                     className="w-full py-3 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-black text-sm transition shadow-md shadow-rose-900/30 active:scale-95 flex items-center justify-center gap-2"
                   >
                     <ArrowUpRight className="w-4 h-4" />
-                    <span>SUBMIT WITHDRAWAL REQUEST</span>
+                    <span>SEND WITHDRAWAL ORDER</span>
                   </button>
                 </form>
               </div>
@@ -1737,7 +1679,7 @@ export default function MemberPortal() {
                         <td className="p-2.5 text-right font-mono font-bold text-slate-900 dark:text-white">UGX {r.amount.toLocaleString()}</td>
                         <td className="p-2.5">
                           <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${r.status === 'APPROVED' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400' : r.status === 'REJECTED' ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400' : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'}`}>
-                            {r.status === 'PENDING_VERIFICATION' ? 'With Accountant' : r.status === 'VERIFIED_AWAITING_ADMIN' ? 'With Admin' : r.status === 'APPROVED' ? 'Approved' : 'Rejected'}
+                            {r.viaChat && r.kind === 'DEPOSIT' && r.status === 'PENDING_VERIFICATION' && !r.tid ? 'In chat' : r.status === 'PENDING_VERIFICATION' ? 'With Accountant' : r.status === 'VERIFIED_AWAITING_ADMIN' ? 'With Admin' : r.status === 'APPROVED' ? 'Approved' : 'Rejected'}
                           </span>
                           {r.rejectionReason && <span className="block text-[10px] text-rose-500 mt-0.5">{r.rejectionReason}</span>}
                         </td>
@@ -1760,6 +1702,7 @@ export default function MemberPortal() {
           )}
 
           {/* TAB: SETTINGS */}
+          {activeTab === 'settings' && <TwoStepCard />}
           {activeTab === 'settings' && (
             <div className="bg-white dark:bg-slate-900 border-2 border-emerald-500/40 dark:border-emerald-600/40 rounded-3xl p-6 shadow-sm space-y-6 max-w-2xl">
               <div>
@@ -2142,21 +2085,22 @@ export default function MemberPortal() {
                   onChange={(e: any) => setDepositMethod(e.target.value)}
                   className="w-full bg-slate-50 dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white font-bold focus:outline-none focus:border-emerald-500"
                 >
-                  <option value="MTN Mobile Money">MTN MoMoPay (784102 - Diaspora Connect)</option>
-                  <option value="Airtel Money">Airtel Money Merchant (6100234)</option>
+                  <option value="MTN Mobile Money">MTN Mobile Money</option>
+                  <option value="Airtel Money">Airtel Money</option>
                   <option value="Bank Wire">Bank Wire</option>
                 </select>
               </div>
 
               <div>
-                <label className="block font-bold text-slate-900 dark:text-slate-200 mb-1">Payment Reference</label>
+                <label className="block font-bold text-slate-900 dark:text-slate-200 mb-1">Reason *</label>
                 <input
                   type="text"
                   required
-                  placeholder="e.g. 1092839210 or Slip Number"
-                  value={depositRef}
-                  onChange={(e) => setDepositRef(e.target.value)}
-                  className="w-full bg-slate-50 dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white font-mono font-bold focus:outline-none focus:border-emerald-500"
+                  placeholder="Why you are depositing"
+                  minLength={3}
+                  value={depositNotes}
+                  onChange={(e) => setDepositNotes(e.target.value)}
+                  className="w-full bg-slate-50 dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white font-bold focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
@@ -2225,6 +2169,11 @@ export default function MemberPortal() {
                   onChange={(e) => setWithdrawDestination(e.target.value)}
                   className="w-full bg-slate-50 dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white font-mono font-bold focus:outline-none focus:border-rose-500"
                 />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-900 dark:text-slate-200 mb-1">Reason *</label>
+                <input type="text" required minLength={3} value={withdrawReason} onChange={(e) => setWithdrawReason(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white font-bold focus:outline-none focus:border-rose-500" />
               </div>
 
               <div className="pt-2 flex justify-end gap-2">
@@ -2777,7 +2726,7 @@ export default function MemberPortal() {
         onSelectTab={t => {
           if (t === 'dashboard') setActiveTab('overview');
           else if (t === 'planning') setActiveTab('planning');
-          else if (t === 'chat') window.dispatchEvent(new CustomEvent('dc_open_chat'));
+          else if (t === 'chat') setActiveTab('chat');
           else if (t === 'settings') setActiveTab('settings');
           else setActiveTab(t as any);
         }}

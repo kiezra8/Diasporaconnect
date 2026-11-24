@@ -4,11 +4,16 @@ import { useNavigate, Link } from 'react-router-dom';
 import { getSession, clearSession, api } from '../../services/api';
 import AccessDenied from '../../components/AccessDenied';
 import { applyTheme, getTheme } from '../../services/theme';
+import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
+import ExchangeRates from '../../components/ExchangeRates';
+import OtherSelect from '../../components/OtherSelect';
+import GiveLogin from '../../components/members/MemberLogin';
 import PortalBottomNav from '../../components/PortalBottomNav';
-import { SaccoFarmStore, SaccoMember } from '../../services/saccoFarmStore';
+import { SaccoFarmStore, SaccoMember, requireReason, holdReason } from '../../services/saccoFarmStore';
 import KycReviewPanel from '../../components/kyc/KycReviewPanel';
 import MyTasksCard from '../../components/settings/MyTasksCard';
 import {
+  MessageSquare,
   UserCheck,
   UserPlus,
   Clock,
@@ -57,7 +62,7 @@ export default function SecretaryPortal() {
     return <AccessDenied message="You have no access to this field." backPath="/member" />;
   }
 
-  const [activeTab, setActiveTab] = useState<TabId>('register');
+  const [activeTab, setActiveTab] = useState<TabId>(() => new URLSearchParams(window.location.search).get('tab') === 'chat' ? 'chat' : 'register');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [notification, setNotification] = useState('');
   const [memberSearch, setMemberSearch] = useState('');
@@ -80,6 +85,8 @@ export default function SecretaryPortal() {
   // Live data
   const [members, setMembers] = useState<SaccoMember[]>([]);
   const [memberApps, setMemberApps] = useState<PendingMemberApplication[]>([]);
+
+  const chatUnread = useChatUnread();
 
   // Register form
   const [fullName, setFullName] = useState('');
@@ -127,6 +134,7 @@ export default function SecretaryPortal() {
   };
 
   const handleSecretaryRecommend = (id: string) => {
+    const reason = requireReason('Recommend this member application');
     try {
       const stored: PendingMemberApplication[] = JSON.parse(localStorage.getItem('dc_member_registrations') || '[]');
       let targetName = '';
@@ -139,6 +147,7 @@ export default function SecretaryPortal() {
           return {
             ...app,
             secretaryApproved: newSecApproved,
+            secretaryReason: reason,
             status: isFullyApproved ? ('APPROVED' as const) : ('PENDING_APPROVAL' as const),
             memberId: isFullyApproved ? assignedId : app.memberId
           };
@@ -148,6 +157,7 @@ export default function SecretaryPortal() {
       localStorage.setItem('dc_member_registrations', JSON.stringify(updated));
       window.dispatchEvent(new Event('dc_storage_update'));
       setMemberApps(updated);
+      SaccoFarmStore.audit('recommendApplication', 'Application', id, `Recommended the application of ${targetName}`);
       notify(`Secretariat recommendation recorded for ${targetName}. Awaiting Admin final authorization.`);
     } catch (err) {
       console.error(err);
@@ -155,18 +165,19 @@ export default function SecretaryPortal() {
   };
 
   const handleSecretaryReject = (id: string) => {
-    if (!window.confirm('Reject this member application?')) return;
+    const reason = requireReason('Reject this member application');
     try {
       const stored: PendingMemberApplication[] = JSON.parse(localStorage.getItem('dc_member_registrations') || '[]');
       const updated = stored.map(app => {
         if (app.id === id) {
-          return { ...app, status: 'REJECTED' as const };
+          return { ...app, status: 'REJECTED' as const, rejectionReason: reason };
         }
         return app;
       });
       localStorage.setItem('dc_member_registrations', JSON.stringify(updated));
       window.dispatchEvent(new Event('dc_storage_update'));
       setMemberApps(updated);
+      SaccoFarmStore.audit('rejectApplication', 'Application', id, `Rejected application ${id}`);
       notify('Application rejected by Secretariat.');
     } catch (err) {
       console.error(err);
@@ -201,6 +212,7 @@ export default function SecretaryPortal() {
   const handleRegisterMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fullName || !phone || !email || !loginPassword || registering) return;
+    const reason = requireReason(`Register ${fullName}`);
     setRegisterError('');
     setRegistering(true);
     try {
@@ -212,15 +224,16 @@ export default function SecretaryPortal() {
     }
     setRegistering(false);
 
+    holdReason(reason);
     SaccoFarmStore.addMember({
       memberId: '',
       name: fullName,
       phone,
       email: email.toLowerCase().trim(),
       nin: ninOrPassport,
-      category: `Diaspora (${country})`,
+      category: `Diaspora (${country.trim()})`,
       joinDate: new Date().toISOString().split('T')[0],
-      status: 'PENDING',
+      status: 'ACTIVE',
       jan: 0, feb: 0, mar: 0, apr: 0, may: 0, jun: 0,
       jul: 0, aug: 0, sep: 0, oct: 0, nov: 0, dec: 0,
       adminFee: 50000, shares: 0,
@@ -249,6 +262,7 @@ export default function SecretaryPortal() {
     { id: 'directory', label: 'Member Directory', icon: <Users className="w-4 h-4" />, badge: members.length },
     { id: 'kyc', label: 'KYC Management', icon: <UserCheck className="w-4 h-4" />, badge: members.filter(m => m.status === 'PENDING').length },
     { id: 'requests', label: 'Request Status', icon: <Clock className="w-4 h-4" />, badge: requestStatuses.filter(r => r.status !== 'APPROVED').length },
+    { id: 'chat', label: 'Chat', icon: <MessageSquare className="w-4 h-4" />, badge: chatUnread || undefined },
     { id: 'notices', label: 'Notices & Records', icon: <Bell className="w-4 h-4" />, badge: notices.filter(n => n.priority === 'HIGH').length },
   ];
 
@@ -402,6 +416,8 @@ export default function SecretaryPortal() {
         )}
 
         <main className="p-4 sm:p-6 space-y-6 flex-1 pb-24 md:pb-6">
+          <ExchangeRates />
+
 
           {/* ── TAB: REGISTER ──────────────────────────────────────────── */}
           {activeTab === 'register' && (
@@ -409,7 +425,7 @@ export default function SecretaryPortal() {
               <MyTasksCard actor={{ name: session?.fullName || 'Staff', role: session?.role || 'SECRETARY', email: session?.email }} />
               <div>
                 <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">Register New Member</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">Complete member profile — account will be activated by Admin after KYC verification</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">The member signs in with the email and password you give them.</p>
               </div>
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-xl">
                 <form onSubmit={handleRegisterMember} className="space-y-5 text-xs">
@@ -436,21 +452,11 @@ export default function SecretaryPortal() {
                     ))}
                     <div>
                       <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">Country of Residence *</label>
-                      <select value={country} onChange={e => setCountry(e.target.value)}
-                        className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-200 focus:outline-none focus:border-emerald-500">
-                        {['United Kingdom', 'Canada', 'UAE (Dubai)', 'USA', 'Australia', 'Germany', 'Sweden', 'Uganda (Kampala)', 'Other'].map(c => (
-                          <option key={c}>{c}</option>
-                        ))}
-                      </select>
+                      <OtherSelect value={country} onChange={setCountry} options={['United Kingdom', 'Canada', 'UAE (Dubai)', 'USA', 'Australia', 'Germany', 'Sweden', 'Uganda (Kampala)']} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500" />
                     </div>
                     <div>
                       <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">Chapter / Branch</label>
-                      <select value={chapter} onChange={e => setChapter(e.target.value)}
-                        className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-200 focus:outline-none focus:border-emerald-500">
-                        {['London Chapter', 'Toronto Chapter', 'Dubai Chapter', 'New York Chapter', 'Kampala Chapter', 'Other'].map(c => (
-                          <option key={c}>{c}</option>
-                        ))}
-                      </select>
+                      <OtherSelect value={chapter} onChange={setChapter} options={['London Chapter', 'Toronto Chapter', 'Dubai Chapter', 'New York Chapter', 'Kampala Chapter']} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500" />
                     </div>
                   </div>
 
@@ -478,22 +484,9 @@ export default function SecretaryPortal() {
                     <p className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 font-semibold">{registerError}</p>
                   )}
 
-                  {/* Document upload note */}
-                  <div className="p-4 rounded-2xl bg-blue-500/10 border border-blue-500/20">
-                    <div className="flex items-start gap-3">
-                      <Upload className="w-4 h-4 text-blue-700 dark:text-blue-400 mt-0.5 shrink-0" />
-                      <div>
-                        <p className="text-xs font-bold text-blue-700 dark:text-blue-300">KYC Documents Required</p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                          After registration, the member must submit: (1) NIN or Passport copy, (2) Proof of Address (utility bill/bank statement), (3) Passport-sized photo. Documents trigger Admin account activation.
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
                   <button type="submit" disabled={registering} className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-slate-900 dark:text-white font-extrabold text-sm transition shadow-lg flex items-center justify-center gap-2">
                     <UserPlus className="w-4 h-4" />
-                    {registering ? 'Creating login…' : 'Register Member (Pending KYC Activation)'}
+                    {registering ? 'Creating login…' : 'Register Member'}
                   </button>
                 </form>
               </div>
@@ -925,15 +918,7 @@ Password: ${createdLogin.password}`).then(() => notify('Copied.')).catch(() => {
 
 
           {/* TAB: CHAT */}
-          {activeTab === 'chat' && (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-sm text-center space-y-3">
-              <div className="w-14 h-14 rounded-full bg-emerald-500/10 text-emerald-600 flex items-center justify-center mx-auto text-lg font-bold">
-                MSG
-              </div>
-              <h3 className="font-extrabold text-slate-900 dark:text-white">Secretary Member Inquiries &amp; Notices</h3>
-              <p className="text-xs text-slate-500 max-w-sm mx-auto">Member registration queries, KYC document verification follow-ups, and AGM notices.</p>
-            </div>
-          )}
+          {activeTab === 'chat' && <ChatPanel />}
 
           {/* TAB: SETTINGS */}
           {activeTab === 'settings' && (
@@ -961,6 +946,7 @@ Password: ${createdLogin.password}`).then(() => notify('Copied.')).catch(() => {
                 <X className="w-4 h-4" />
               </button>
             </div>
+            <GiveLogin key={selectedMember.memberId} member={selectedMember} />
 
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div className="bg-slate-50 dark:bg-slate-950 p-3 rounded-2xl border border-slate-200 dark:border-slate-800">

@@ -56,7 +56,7 @@ export default function PaymentRequestQueue({ role, actorName, onNotify, guard }
 
   const reject = (r: MemberPaymentRequest) =>
     run('Rejecting member payment request', () => {
-      const reason = prompt(`Reason for rejecting ${r.id} (${r.memberName})?`, 'Payment could not be matched to bank / mobile money records');
+      const reason = prompt(`Reason for rejecting ${r.id} (${r.memberName})?`, '');
       if (reason === null) return;
       SaccoFarmStore.rejectPaymentRequest(r.id, reason, actorName);
       notify(`${r.id} rejected.`);
@@ -75,7 +75,7 @@ export default function PaymentRequestQueue({ role, actorName, onNotify, guard }
         <span className="block text-[11px] text-slate-700 dark:text-slate-300 mt-0.5">{r.purposeLabel}{r.shareCount ? ` · ${r.shareCount} share(s)` : ''}</span>
       </td>
       <td className="p-3 text-right font-mono font-extrabold text-slate-900 dark:text-white">UGX {r.amount.toLocaleString()}</td>
-      <td className="p-3 text-slate-600 dark:text-slate-300">{r.method}<span className="block font-mono text-[10px] text-slate-500">{r.reference}</span></td>
+      <td className="p-3 text-slate-600 dark:text-slate-300">{r.method}<span className="block font-mono text-[10px] text-slate-500">{r.viaChat && r.kind === 'DEPOSIT' ? (r.tid ? `TID ${r.tid}` : 'No TID yet') : r.reference}</span></td>
       <td className="p-3">
         <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${badge(r.status)}`}>{statusText(r.status)}</span>
         {r.verifiedBy && <span className="block text-[10px] text-slate-500 mt-0.5">Verified: {r.verifiedBy}</span>}

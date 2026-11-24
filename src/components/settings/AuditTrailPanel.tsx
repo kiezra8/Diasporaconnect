@@ -26,13 +26,13 @@ export default function AuditTrailPanel() {
     if (from && d < from) return false;
     if (to && d > to) return false;
     const s = q.trim().toLowerCase();
-    return !s || `${e.actor} ${e.role} ${e.summary} ${e.entityId || ''} ${e.action}`.toLowerCase().includes(s);
+    return !s || `${e.actor} ${e.role} ${e.summary} ${e.reason || ''} ${e.entityId || ''} ${e.action}`.toLowerCase().includes(s);
   });
 
   const exportCsv = () => {
     const esc = (v: string) => `"${String(v || '').replace(/"/g, '""')}"`;
-    const rows = [['Time', 'User', 'Role', 'Action', 'Entity', 'Entity ID', 'Summary'].join(','),
-      ...shown.map(e => [e.at, e.actor, e.role, e.action, e.entity, e.entityId || '', e.summary].map(esc).join(','))];
+    const rows = [['Time', 'User', 'Role', 'Action', 'Entity', 'Entity ID', 'Summary', 'Reason'].join(','),
+      ...shown.map(e => [e.at, e.actor, e.role, e.action, e.entity, e.entityId || '', e.summary, e.reason || ''].map(esc).join(','))];
     const blob = new Blob(['﻿' + rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -67,7 +67,7 @@ export default function AuditTrailPanel() {
                   <td className="py-1.5 px-3 font-mono text-slate-500 whitespace-nowrap">{new Date(e.at).toLocaleString('en-GB')}</td>
                   <td className="py-1.5 px-3"><span className="font-semibold text-slate-900 dark:text-white">{e.actor}</span><span className="block text-[10px] text-slate-500">{e.role}</span></td>
                   <td className="py-1.5 px-3 text-slate-600 dark:text-slate-300">{e.entity}{e.entityId && <span className="block font-mono text-[10px]">{e.entityId}</span>}</td>
-                  <td className="py-1.5 px-3 text-slate-800 dark:text-slate-200">{e.summary}</td>
+                  <td className="py-1.5 px-3 text-slate-800 dark:text-slate-200">{e.summary}{e.reason && <span className="block text-[11px] text-slate-500 dark:text-slate-400">Reason: {e.reason}</span>}</td>
                 </tr>
                 {open === e.id && e.details && (
                   <tr><td colSpan={5} className="px-3 pb-2"><pre className="text-[10px] whitespace-pre-wrap break-all bg-slate-50 dark:bg-slate-950 p-2 rounded-lg text-slate-600 dark:text-slate-400">{e.action}: {e.details}</pre></td></tr>

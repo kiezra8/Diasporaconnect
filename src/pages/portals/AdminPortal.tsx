@@ -1,11 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { getSession, clearSession } from '../../services/api';
+import { getSession, clearSession, api } from '../../services/api';
 import AccessDenied from '../../components/AccessDenied';
+import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
+import ExchangeRates from '../../components/ExchangeRates';
+import OtherSelect from '../../components/OtherSelect';
+import GiveLogin, { PasswordField, LoginReady } from '../../components/members/MemberLogin';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import { applyTheme, getTheme } from '../../services/theme';
 import {
-  SaccoFarmStore,
+  SaccoFarmStore, requireReason, holdReason,
   SaccoMember,
   SaccoLoan,
   PettyCashTransaction,
@@ -81,6 +85,7 @@ import {
   Sparkles,
   Trash2,
   Repeat,
+  MessageSquare,
 } from 'lucide-react';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -158,7 +163,7 @@ export default function AdminPortal() {
   const [cattle, setCattle] = useState<CattleAnimal[]>([]);
   const [investors, setInvestors] = useState<MoneyMakerInvestor[]>([]);
   // ── UI state ───────────────────────────────────────────────────────────────
-  const [activeTab, setActiveTab] = useState<TabId>('dashboard');
+  const [activeTab, setActiveTab] = useState<TabId>(() => new URLSearchParams(window.location.search).get('tab') === 'chat' ? 'chat' : 'dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [notification, setNotification] = useState('');
   const [memberSearch, setMemberSearch] = useState('');
@@ -188,6 +193,12 @@ export default function AdminPortal() {
   const [kycSubmissions, setKycSubmissions] = useState<KycSubmission[]>([]);
 
   const [memberApps, setMemberApps] = useState<any[]>([]);
+
+  const chatUnread = useChatUnread();
+  const [newMemberPassword, setNewMemberPassword] = useState('');
+  const [newMemberBusy, setNewMemberBusy] = useState(false);
+  const [newMemberError, setNewMemberError] = useState('');
+  const [newMemberLogin, setNewMemberLogin] = useState<{ name: string; email: string; password: string } | null>(null);
 
   // ── New member form ────────────────────────────────────────────────────────
   const [newMemberName, setNewMemberName] = useState('');
@@ -533,8 +544,8 @@ export default function AdminPortal() {
 
   const handleAdminRejectConversion = (requestId: string) => {
     checkPermission(['ADMIN'], 'Rejecting share conversion request', () => {
-      if (confirm('Reject this share conversion request?')) {
-        SaccoFarmStore.rejectShareConversionRequest(requestId, 'Rejected by Administrator');
+      {
+        SaccoFarmStore.rejectShareConversionRequest(requestId);
         notify('Share conversion request rejected.');
         reloadData();
       }
@@ -543,6 +554,7 @@ export default function AdminPortal() {
 
   const handleAdminApproveMember = (id: string) => {
     checkPermission(['ADMIN'], 'Authorizing new member registration', () => {
+      const reason = requireReason('Approve this member application');
       try {
         const stored: any[] = JSON.parse(localStorage.getItem('dc_member_registrations') || '[]');
         let appName = '';
@@ -557,6 +569,7 @@ export default function AdminPortal() {
             return {
               ...app,
               adminApproved: newAdminApproved,
+              adminReason: reason,
               status: isFullyApproved ? 'APPROVED' : 'PENDING_APPROVAL',
               memberId: isFullyApproved ? approvedMemberId : app.memberId
             };
@@ -566,6 +579,7 @@ export default function AdminPortal() {
         localStorage.setItem('dc_member_registrations', JSON.stringify(updated));
         window.dispatchEvent(new Event('dc_storage_update'));
         setMemberApps(updated);
+        SaccoFarmStore.audit('approveApplication', 'Application', id, `Approved the application of ${appName}`);
         notify(`Admin authorization granted for ${appName}. ${isFinal ? 'Member account is now ACTIVE and can sign in.' : 'Pending Secretary recommendation.'}`);
       } catch (err) {
         console.error(err);
@@ -575,18 +589,19 @@ export default function AdminPortal() {
 
   const handleAdminRejectMember = (id: string) => {
     checkPermission(['ADMIN'], 'Rejecting new member registration', () => {
-      if (!confirm('Reject this new member application?')) return;
+      const reason = requireReason('Reject this member application');
       try {
         const stored: any[] = JSON.parse(localStorage.getItem('dc_member_registrations') || '[]');
         const updated = stored.map(app => {
           if (app.id === id) {
-            return { ...app, status: 'REJECTED' };
+            return { ...app, status: 'REJECTED', rejectionReason: reason };
           }
           return app;
         });
         localStorage.setItem('dc_member_registrations', JSON.stringify(updated));
         window.dispatchEvent(new Event('dc_storage_update'));
         setMemberApps(updated);
+        SaccoFarmStore.audit('rejectApplication', 'Application', id, `Rejected application ${id}`);
         notify('Member registration marked as rejected.');
       } catch (err) {
         console.error(err);
@@ -614,8 +629,20 @@ export default function AdminPortal() {
 
   const handleAddMember = (e: React.FormEvent) => {
     e.preventDefault();
-    checkPermission(['ADMIN', 'SECRETARY'], 'Registering a new cooperative member', () => {
-      if (!newMemberName || !newMemberPhone) return;
+    checkPermission(['ADMIN', 'SECRETARY'], 'Registering a new cooperative member', async () => {
+      if (!newMemberName || !newMemberPhone || newMemberBusy) return;
+      const reason = requireReason(`Register ${newMemberName}`);
+      setNewMemberError('');
+      setNewMemberBusy(true);
+      try {
+        await api.createMemberLogin(newMemberEmail, newMemberPassword, newMemberName, newMemberPhone);
+      } catch (err: any) {
+        setNewMemberError(err?.message || 'Could not create the login.');
+        setNewMemberBusy(false);
+        return;
+      }
+      setNewMemberBusy(false);
+      holdReason(reason);
       SaccoFarmStore.addMember({
         memberId: '',
         name: newMemberName, phone: newMemberPhone,
@@ -627,6 +654,8 @@ export default function AdminPortal() {
         jul: 0, aug: 0, sep: 0, oct: 0, nov: 0, dec: 0,
         adminFee: 50000, shares: 0,
       });
+      setNewMemberLogin({ name: newMemberName, email: newMemberEmail.toLowerCase().trim(), password: newMemberPassword });
+      setNewMemberPassword('');
       notify(`New member ${newMemberName} registered successfully!`);
       setNewMemberName(''); setNewMemberPhone(''); setNewMemberEmail(''); setNewMemberNin('');
       reloadData();
@@ -1458,6 +1487,7 @@ export default function AdminPortal() {
     { id: 'reports', label: 'Reports', icon: <BarChart3 className="w-4 h-4" /> },
     { id: 'ai', label: 'AI Advisor', icon: <Sparkles className="w-4 h-4" /> },
     { id: 'approvals', label: 'Approvals', icon: <CheckCircle2 className="w-4 h-4" />, badge: totalPendingApprovals || undefined },
+    { id: 'chat', label: 'Chat', icon: <MessageSquare className="w-4 h-4" />, badge: chatUnread || undefined },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
   ];
 
@@ -1673,6 +1703,8 @@ export default function AdminPortal() {
         )}
 
         <main className="p-4 md:p-6 space-y-6 flex-1 overflow-auto">
+          <ExchangeRates />
+
 
           {/* ── DASHBOARD TAB ───────────────────────────────────────────── */}
           {activeTab === 'dashboard' && (
@@ -1864,7 +1896,7 @@ export default function AdminPortal() {
                   {[
                     { label: 'Full Name *', value: newMemberName, setter: setNewMemberName, placeholder: 'e.g. John Mukasa', required: true },
                     { label: 'Phone Number *', value: newMemberPhone, setter: setNewMemberPhone, placeholder: '+256 772 000 000', required: true },
-                    { label: 'Email Address', value: newMemberEmail, setter: setNewMemberEmail, placeholder: 'email@domain.com', required: false },
+                    { label: 'Email Address *', value: newMemberEmail, setter: setNewMemberEmail, placeholder: 'email@domain.com', required: true },
                     { label: 'NIN / Passport', value: newMemberNin, setter: setNewMemberNin, placeholder: 'CM840291...', required: false },
                   ].map((f, i) => (
                     <div key={i}>
@@ -1880,20 +1912,18 @@ export default function AdminPortal() {
                   ))}
                   <div>
                     <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Member Category</label>
-                    <select
-                      value={newMemberCategory}
-                      onChange={e => setNewMemberCategory(e.target.value)}
-                      className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-emerald-500"
-                    >
-                      {['Founding Member', 'Diaspora (United Kingdom)', 'Diaspora (Canada)', 'Diaspora (UAE)', 'Diaspora (USA)', 'Local Member', 'Staff Member'].map(c => (
-                        <option key={c}>{c}</option>
-                      ))}
-                    </select>
+                    <OtherSelect value={newMemberCategory} onChange={setNewMemberCategory} options={['Founding Member', 'Diaspora (United Kingdom)', 'Diaspora (Canada)', 'Diaspora (UAE)', 'Diaspora (USA)', 'Local Member', 'Staff Member']} placeholder="Type the member type" className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-emerald-500" />
                   </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Sign-in Password *</label>
+                    <PasswordField value={newMemberPassword} onChange={setNewMemberPassword} required />
+                  </div>
+                  {newMemberError && <p className="sm:col-span-2 lg:col-span-3 text-xs font-semibold text-rose-600">{newMemberError}</p>}
                   <div className="sm:col-span-2 lg:col-span-3 flex justify-end">
-                    <button type="submit" className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs shadow-lg transition">REGISTER MEMBER</button>
+                    <button type="submit" disabled={newMemberBusy} className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-extrabold text-xs shadow-lg transition">{newMemberBusy ? 'CREATING LOGIN…' : 'REGISTER MEMBER'}</button>
                   </div>
                 </form>
+                {newMemberLogin && <div className="mt-4"><LoginReady {...newMemberLogin} onClose={() => setNewMemberLogin(null)} /></div>}
               </div>
 
               {/* Members table */}
@@ -3431,42 +3461,7 @@ export default function AdminPortal() {
           )}
 
           {/* ── CHAT & MESSAGING ────────────────────────────────────────── */}
-          {activeTab === 'chat' && (
-            <div className="space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                  <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">Community & Member Messaging</h3>
-                  <p className="text-xs text-slate-500">Communication with farmers, SACCO members, and administrative staff</p>
-                </div>
-                <span className="px-3 py-1 rounded-full text-xs font-mono font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                  SACCO Network
-                </span>
-              </div>
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 text-center space-y-4">
-                <div className="w-16 h-16 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto text-xl font-black">
-                  MSG
-                </div>
-                <h4 className="text-base font-extrabold text-slate-900 dark:text-white">Member Communications & Support Desk</h4>
-                <p className="text-xs text-slate-500 max-w-md mx-auto">
-                  Send broadcast notifications, member loan alerts, and farm veterinary updates directly to registered member phones and portal inboxes.
-                </p>
-                <div className="pt-2 flex justify-center gap-3">
-                  <button
-                    onClick={() => notify('Broadcast message sent to all active members.')}
-                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs"
-                  >
-                    SEND SACCO BROADCAST
-                  </button>
-                  <button
-                    onClick={() => notify('Farm veterinary announcement sent.')}
-                    className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-xs"
-                  >
-                    POST VET ADVISORY
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
+          {activeTab === 'chat' && <ChatPanel />}
 
         </main>
       </div>
@@ -4001,6 +3996,7 @@ export default function AdminPortal() {
                   <p className="text-base font-extrabold text-slate-900 dark:text-white">{selectedMember.name}</p>
                   <p className="text-xs text-emerald-500 font-mono font-bold">{selectedMember.memberId}</p>
                   <p className="text-xs text-slate-500 dark:text-slate-400">{selectedMember.category}</p>
+                  <div className="mt-1.5"><GiveLogin key={selectedMember.memberId} member={selectedMember} /></div>
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -4230,11 +4226,7 @@ export default function AdminPortal() {
                     </div>
                     <div>
                       <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">Category</label>
-                      <select value={editMemberForm.category} onChange={e => setEditMemberForm(prev => ({ ...prev, category: e.target.value }))} className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-slate-900 dark:text-white focus:outline-none focus:border-blue-500">
-                        {['Founding Member', 'Diaspora (United Kingdom)', 'Diaspora (Canada)', 'Diaspora (UAE)', 'Diaspora (USA)', 'Local Member', 'Staff Member'].map(c => (
-                          <option key={c}>{c}</option>
-                        ))}
-                      </select>
+                      <OtherSelect value={editMemberForm.category} onChange={v => setEditMemberForm(prev => ({ ...prev, category: v }))} options={['Founding Member', 'Diaspora (United Kingdom)', 'Diaspora (Canada)', 'Diaspora (UAE)', 'Diaspora (USA)', 'Local Member', 'Staff Member']} placeholder="Type the member type" className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-slate-900 dark:text-white focus:outline-none focus:border-blue-500" />
                     </div>
                     <div>
                       <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">Status</label>

@@ -11,6 +11,7 @@ truncate table
   public.member_applications,
   public.kyc_submissions,
   public.payment_requests,
+  public.chat_messages,
   public.share_conversions,
   public.loans,
   public.transactions,

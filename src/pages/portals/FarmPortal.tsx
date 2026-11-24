@@ -3,6 +3,8 @@ import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { getSession, clearSession } from '../../services/api';
 import AccessDenied from '../../components/AccessDenied';
 import { applyTheme, getTheme } from '../../services/theme';
+import ChatPanel, { chatAccess } from '../../components/chat/ChatPanel';
+import ExchangeRates from '../../components/ExchangeRates';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import ReportBarChart from '../../components/charts/ReportBarChart';
 import MyTasksCard from '../../components/settings/MyTasksCard';
@@ -928,6 +930,9 @@ export default function FarmPortal() {
         )}
 
         <main className="p-4 sm:p-6 space-y-6 flex-1 overflow-auto pb-24 md:pb-6">
+          <ExchangeRates />
+          {chatAccess() && activeTab !== 'chat' && <button type="button" onClick={() => setActiveTab('chat')} className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Payment orders chat</button>}
+
           {/* ═══════════════════════════════════════════════════════════════════
               TAB: PER-COW MILK ENTRY & RECORDS
              ═══════════════════════════════════════════════════════════════════ */}
@@ -1710,7 +1715,8 @@ export default function FarmPortal() {
           {/* ═══════════════════════════════════════════════════════════════════
               TAB: CHAT & COMMUNITY MESSAGING
              ═══════════════════════════════════════════════════════════════════ */}
-          {activeTab === 'chat' && (
+          {activeTab === 'chat' && chatAccess() && <ChatPanel />}
+          {activeTab === 'chat' && !chatAccess() && (
             <div className="space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>

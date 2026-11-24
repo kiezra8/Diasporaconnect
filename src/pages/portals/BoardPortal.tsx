@@ -3,6 +3,8 @@ import { useNavigate, Link } from 'react-router-dom';
 import { getSession, clearSession } from '../../services/api';
 import AccessDenied from '../../components/AccessDenied';
 import { applyTheme, getTheme } from '../../services/theme';
+import ChatPanel, { chatAccess } from '../../components/chat/ChatPanel';
+import ExchangeRates from '../../components/ExchangeRates';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import AccountingWorkspace from '../../components/accounting/AccountingWorkspace';
 import MyTasksCard from '../../components/settings/MyTasksCard';
@@ -330,6 +332,9 @@ export default function BoardPortal() {
 
         {/* Main Content Body */}
         <main className="p-4 sm:p-6 space-y-6 flex-1">
+          <ExchangeRates />
+          {chatAccess() && activeTab !== 'chat' && <button type="button" onClick={() => setActiveTab('chat')} className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Payment orders chat</button>}
+
           {/* TAB 1: STRATEGIC KPIS */}
           {activeTab === 'overview' && (
             <div className="space-y-6">
@@ -689,7 +694,8 @@ export default function BoardPortal() {
           })()}
 
           {/* TAB: CHAT */}
-          {activeTab === 'chat' && (
+          {activeTab === 'chat' && chatAccess() && <ChatPanel />}
+          {activeTab === 'chat' && !chatAccess() && (
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-xl text-center space-y-3">
               <div className="w-14 h-14 rounded-full bg-emerald-500/10 text-emerald-600 flex items-center justify-center mx-auto text-lg font-bold">
                 MSG

@@ -26,6 +26,7 @@ const TABLES: TableCfg[] = [
   { key: 'dc_member_registrations', table: 'member_applications', idOf: r => r?.id, order: 'desc', clean: ({ password, ...r }) => r },
   { key: STORAGE_KEYS.KYC, table: 'kyc_submissions', idOf: r => r?.id, order: 'desc' },
   { key: STORAGE_KEYS.PAYMENT_REQUESTS, table: 'payment_requests', idOf: r => r?.id, order: 'desc' },
+  { key: STORAGE_KEYS.CHAT, table: 'chat_messages', idOf: r => r?.id, order: 'desc', appendOnly: true, limit: 2000 },
   { key: STORAGE_KEYS.SHARE_CONVERSIONS, table: 'share_conversions', idOf: r => r?.id, order: 'desc' },
   { key: STORAGE_KEYS.LOANS, table: 'loans', idOf: r => r?.id, order: 'desc' },
   { key: STORAGE_KEYS.TRANSACTIONS, table: 'transactions', idOf: r => r?.id, order: 'desc' },
@@ -55,7 +56,7 @@ const WRITER_ROLES = ['ADMIN', 'ACCOUNTANT', 'SECRETARY', 'FARM_WORKER'];
 // The only lists a member's portal uses; members never download the rest
 const MEMBER_KEYS = new Set<string>([
   STORAGE_KEYS.MEMBERS, STORAGE_KEYS.TRANSACTIONS, STORAGE_KEYS.PAYMENT_REQUESTS,
-  STORAGE_KEYS.SHARE_CONVERSIONS, STORAGE_KEYS.KYC, STORAGE_KEYS.LOANS,
+  STORAGE_KEYS.SHARE_CONVERSIONS, STORAGE_KEYS.KYC, STORAGE_KEYS.CHAT, STORAGE_KEYS.LOANS,
 ]);
 const isHidden = (cfg: TableCfg) => role === 'MEMBER' && !MEMBER_KEYS.has(cfg.key);
 
@@ -328,7 +329,7 @@ function subscribe() {
   if (role === 'MEMBER' && memberId) {
     // a member listens only to changes to their own records (keeps the system fast with thousands online)
     for (const cfg of TABLES) {
-      if (isHidden(cfg) || cfg.appendOnly) continue;
+      if (isHidden(cfg)) continue;
       ch = ch.on('postgres_changes', { event: '*', schema: 'public', table: cfg.table, filter: `member_id=eq.${memberId}` },
         payload => { onRemoteChange(payload).catch(() => {}); });
     }
@@ -426,11 +427,9 @@ export const database = {
     const { data: profile, error: profileError } = await supabase.from('profiles').select('role, member_id, active, full_name, email, kyc_exempt').eq('id', uid).maybeSingle();
     if (!profileError) {
       if (!profile || !profile.active || (profile.role === 'MEMBER' && !profile.member_id)) { clearSession(); return; }
-      if (profile.role !== 'MEMBER') {
-        // staff sessions must have passed two-step login
-        const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
-        if (aal?.currentLevel !== 'aal2') { clearSession(); return; }
-      }
+      // staff sessions must have passed two-step login; members' too once they turned it on
+      const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (aal?.currentLevel !== 'aal2' && (profile.role !== 'MEMBER' || aal?.nextLevel === 'aal2')) { clearSession(); return; }
       if (profile.role !== s.role || (profile.member_id || undefined) !== (s.memberNumber || undefined) || (profile.kyc_exempt === true) !== (s.kycExempt === true)) {
         setSession({ ...s, role: profile.role, memberNumber: profile.member_id || undefined, kycExempt: profile.kyc_exempt === true });
         window.location.reload();
@@ -483,7 +482,7 @@ export const database = {
     loadMeta();
     if (!meta.owner) return false;
     for (const cfg of TABLES) {
-      if (cfg.appendOnly) continue;
+      if (cfg.key === STORAGE_KEYS.AUDIT) continue;
       const list = readLocal(cfg.key);
       const known = meta.rows[cfg.key] || {};
       if (Array.isArray(list) && list.some(r => { const id = cfg.idOf(r); return id && known[id] !== hashOf(r); })) return false;

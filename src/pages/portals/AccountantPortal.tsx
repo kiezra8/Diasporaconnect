@@ -3,8 +3,10 @@ import { useNavigate, Link } from 'react-router-dom';
 import { getSession, clearSession } from '../../services/api';
 import AccessDenied from '../../components/AccessDenied';
 import { applyTheme, getTheme } from '../../services/theme';
+import ChatPanel, { chatAccess } from '../../components/chat/ChatPanel';
+import ExchangeRates from '../../components/ExchangeRates';
 import PortalBottomNav from '../../components/PortalBottomNav';
-import { SaccoFarmStore,
+import { requireReason, SaccoFarmStore,
   SaccoMember,
   SaccoLoan,
   PettyCashTransaction,
@@ -69,7 +71,7 @@ export default function AccountantPortal() {
     return <AccessDenied message="You have no access to this field." backPath="/member" />;
   }
 
-  const [activeTab, setActiveTab] = useState<TabId>('dashboard');
+  const [activeTab, setActiveTab] = useState<TabId>(() => new URLSearchParams(window.location.search).get('tab') === 'chat' ? 'chat' : 'dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [notification, setNotification] = useState('');
   const [notifType, setNotifType] = useState<'success' | 'error'>('success');
@@ -161,7 +163,8 @@ export default function AccountantPortal() {
   };
 
   const handleAccountantRejectConversion = (requestId: string) => {
-    if (confirm('Reject this share conversion request?')) {
+    {
+      requireReason(`Reject share conversion ${requestId}`);
       SaccoFarmStore.rejectShareConversionRequest(requestId, 'Rejected by Accountant during verification');
       notify('Share conversion request rejected.');
       reloadData();
@@ -183,7 +186,7 @@ export default function AccountantPortal() {
       notify('Enter a valid repayment amount.', 'error');
       return;
     }
-    const updated = SaccoFarmStore.recordLoanRepayment(loanId, amt, 'Stanbic Bank Wire', `LN-REC-${Date.now().toString().slice(-4)}`, 'Loan installment via accountant portal');
+    const updated = SaccoFarmStore.recordLoanRepayment(loanId, amt, 'Bank Wire', `LN-REC-${Date.now().toString().slice(-4)}`, 'Loan installment via accountant portal');
     if (updated) {
       notify(
         `Repayment of UGX ${amt.toLocaleString()} recorded for ${updated.memberName}. Balance: UGX ${updated.outstandingBalance.toLocaleString()}`
@@ -396,6 +399,9 @@ export default function AccountantPortal() {
         )}
 
         <main className="p-4 sm:p-6 space-y-6 flex-1 pb-24 md:pb-6">
+          <ExchangeRates />
+          {chatAccess() && activeTab !== 'chat' && <button type="button" onClick={() => setActiveTab('chat')} className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Payment orders chat</button>}
+
 
           {/* -- TAB: DASHBOARD ------------------------------------------- */}
           {activeTab === 'dashboard' && (
@@ -953,7 +959,8 @@ export default function AccountantPortal() {
 
 
           {/* TAB: CHAT */}
-          {activeTab === 'chat' && (
+          {activeTab === 'chat' && chatAccess() && <ChatPanel />}
+          {activeTab === 'chat' && !chatAccess() && (
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-sm text-center space-y-3">
               <div className="w-14 h-14 rounded-full bg-emerald-500/10 text-emerald-600 flex items-center justify-center mx-auto text-lg font-bold">
                 MSG

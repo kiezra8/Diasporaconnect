@@ -193,6 +193,28 @@ export interface MemberPaymentRequest {
   approvedAt?: string;
   rejectionReason?: string;
   postedTransactionId?: string;
+  // filled in by the chat (the database sets these)
+  viaChat?: boolean;
+  payTo?: string;            // payment details sent by the Admin (or the person assigned)
+  tid?: string;              // transaction ID confirmed by the member
+  payoutTid?: string;        // withdrawals: transaction ID of the payout
+  receivedAt?: string;       // withdrawals: member confirmed the money arrived
+}
+
+// ── In-app chat ──────────────────────────────────────────────────────────────
+export interface ChatMessage {
+  id: string;
+  memberId: string;
+  from: 'MEMBER' | 'STAFF' | 'SYSTEM';
+  senderName: string;
+  senderRole?: string;
+  kind: 'text' | 'image' | 'voice' | 'order' | 'payment_details' | 'tid' | 'payout' | 'received' | 'status';
+  text?: string;
+  path?: string;             // photo / voice note in Storage
+  seconds?: number;
+  requestId?: string;
+  reason?: string;
+  at: string;
 }
 
 export type MonthKey = 'jan' | 'feb' | 'mar' | 'apr' | 'may' | 'jun' | 'jul' | 'aug' | 'sep' | 'oct' | 'nov' | 'dec';
@@ -210,6 +232,7 @@ export interface AuditEntry {
   entity: string;      // Member, Transaction, Loan, Cow ...
   entityId?: string;
   summary: string;
+  reason?: string;     // why it was done
   details?: string;    // JSON (truncated, images stripped)
 }
 
@@ -220,6 +243,7 @@ export interface TaskDefinition { id: string; area: 'SACCO' | 'Farm'; label: str
 export const TASK_CATALOG: TaskDefinition[] = [
   { id: 'verify_payments', area: 'SACCO', label: 'Verify member payments', description: 'Match member deposits / withdrawals to bank & mobile-money statements', defaultRoles: ['ACCOUNTANT'] },
   { id: 'approve_payments', area: 'SACCO', label: 'Approve member payments', description: 'Final approval that posts deposits, share purchases and withdrawals', defaultRoles: ['ADMIN'] },
+  { id: 'payment_instructions', area: 'SACCO', label: 'Send payment details', description: 'Send members the number, merchant or account to pay to, and pay out withdrawals, in the chat', defaultRoles: ['ADMIN'] },
   { id: 'record_income', area: 'SACCO', label: 'Record income manually', description: 'Enter savings, share purchases, repayments and other income received off-portal', defaultRoles: ['ACCOUNTANT'] },
   { id: 'record_expenses', area: 'SACCO', label: 'Record expenses', description: 'Post SACCO and farm expenditure', defaultRoles: ['ACCOUNTANT'] },
   { id: 'post_journals', area: 'SACCO', label: 'Post journal entries', description: 'Debit / credit adjustments', defaultRoles: ['ACCOUNTANT'] },
@@ -521,7 +545,8 @@ export const STORAGE_KEYS = {
   DIVIDENDS: 'dc_dividends_v1',
   SMS_SETTINGS: 'dc_sms_settings_v1',
   SMS_LOG: 'dc_sms_log_v1',
-  SHARE_PAR: 'dc_share_par_value'
+  SHARE_PAR: 'dc_share_par_value',
+  CHAT: 'dc_chat_messages'
 };
 
 const DEFAULT_STAFF: StaffUser[] = [];
@@ -534,6 +559,29 @@ const DEFAULT_SMS_SETTINGS: SmsSettings = {
 
 // Who is acting right now (set by each portal on load) — stamped on audit entries
 let currentActor: Actor = { name: 'System', role: 'SYSTEM' };
+
+// ── Every action needs a reason ──────────────────────────────────────────────
+/** Thrown when the person cancels the reason box: the action does not happen. */
+export class ActionCancelled extends Error { constructor() { super('Cancelled'); this.name = 'ActionCancelled'; } }
+let heldReason = '';
+/** Asks why (once per action) and keeps the answer for the audit trail. Cancelling stops the action. */
+export function requireReason(what: string): string {
+  if (heldReason) return heldReason;
+  if (typeof window === 'undefined' || typeof window.prompt !== 'function') return '';
+  let answer = '';
+  while (answer.length < 3) {
+    const r = window.prompt(`${what}\n\nReason:`, answer);
+    if (r === null) throw new ActionCancelled();
+    answer = r.trim().slice(0, 300);
+  }
+  holdReason(answer);
+  return answer;
+}
+/** Uses a reason already typed in a form for the rest of this action. */
+export function holdReason(reason: string) {
+  heldReason = reason;
+  setTimeout(() => { heldReason = ''; }, 0); // only for the action running now
+}
 
 // Listeners notified after every save (used by the cloud sync to push changes to the server)
 type StoreWriteListener = (key: string, value: unknown) => void;
@@ -921,6 +969,7 @@ export const SaccoFarmStore = {
   },
 
   rejectShareConversionRequest: (requestId: string, reason?: string): boolean => {
+    reason = reason || heldReason;
     const requests = SaccoFarmStore.getShareConversionRequests();
     const req = requests.find(r => r.id === requestId);
     if (!req) return false;
@@ -1071,10 +1120,11 @@ export const SaccoFarmStore = {
       notes: req.notes,
       submittedAt: nowStamp(),
       status: 'PENDING_VERIFICATION',
+      viaChat: true,
     };
     list.unshift(newReq);
     SaccoFarmStore.savePaymentRequests(list);
-    return { success: true, msg: `${req.kind === 'DEPOSIT' ? 'Deposit' : 'Withdrawal'} request ${newReq.id} submitted. It will reflect on your account once the Accountant verifies it and the Admin approves it.`, request: newReq };
+    return { success: true, msg: req.kind === 'DEPOSIT' ? 'Order sent to the chat. You will receive the payment details there.' : 'Order sent to the chat. You will be told there when it is paid.', request: newReq };
   },
 
   verifyPaymentRequest: (id: string, verifierName: string): { success: boolean; msg: string } => {
@@ -1082,6 +1132,7 @@ export const SaccoFarmStore = {
     const r = list.find(x => x.id === id);
     if (!r) return { success: false, msg: 'Request not found' };
     if (r.status !== 'PENDING_VERIFICATION') return { success: false, msg: `Request is already ${r.status.replace(/_/g, ' ').toLowerCase()}` };
+    if (r.viaChat && r.kind === 'DEPOSIT' && !r.tid) return { success: false, msg: 'The member has not sent the transaction ID in the chat yet.' };
     r.status = 'VERIFIED_AWAITING_ADMIN';
     r.verifiedBy = verifierName;
     r.verifiedAt = nowStamp();
@@ -1124,6 +1175,20 @@ export const SaccoFarmStore = {
     SaccoFarmStore.savePaymentRequests(list);
     SaccoFarmStore.queueSms('payment_rejected', r.memberId, `Diaspora Connect: your ${r.kind.toLowerCase()} request ${r.id} of UGX ${r.amount.toLocaleString()} was not approved. Reason: ${reason || 'see portal'}.`);
     return true;
+  },
+
+  // ── In-app chat ──────────────────────────────────────────────────────────
+  getChat: (): ChatMessage[] => getStored<ChatMessage[]>(STORAGE_KEYS.CHAT, []),
+  addChat: (m: Omit<ChatMessage, 'id' | 'at' | 'senderName' | 'senderRole'>): ChatMessage => {
+    const msg: ChatMessage = {
+      ...m,
+      id: `CHT-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      senderName: currentActor.name,
+      senderRole: currentActor.role,
+      at: new Date().toISOString(),
+    };
+    setStored(STORAGE_KEYS.CHAT, [msg, ...SaccoFarmStore.getChat()]);
+    return msg;
   },
 
   // ── KYC ───────────────────────────────────────────────────────────────────
@@ -1188,7 +1253,7 @@ export const SaccoFarmStore = {
   getAuditTrail: (): AuditEntry[] => getStored<AuditEntry[]>(STORAGE_KEYS.AUDIT, []),
 
   /** Append-only. Written straight to storage (no re-render storm); cloud sync ships each entry to the server log. */
-  audit: (action: string, entity: string, entityId: string | undefined, summary: string, details?: unknown) => {
+  audit: (action: string, entity: string, entityId: string | undefined, summary: string, details?: unknown, reason?: string) => {
     const entry: AuditEntry = {
       id: `AUD-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       at: new Date().toISOString(),
@@ -1199,6 +1264,7 @@ export const SaccoFarmStore = {
       entity,
       entityId,
       summary,
+      reason: reason || heldReason || undefined,
       details: details === undefined ? undefined : safeDetails(details),
     };
     try {
@@ -2451,6 +2517,17 @@ const AUDITED: Record<string, { entity: string; id?: (a: any[], r: any) => strin
   resetAll: { entity: 'System', describe: () => 'Reset all data to demo defaults' },
 };
 
+// Opening a KYC for review and a member submitting their own KYC are not decisions
+const NO_REASON = new Set(['startKycReview', 'submitKyc']);
+// Forms that already have a reason box
+const GIVEN_REASON: Record<string, (a: any[]) => string | undefined> = {
+  rejectPaymentRequest: a => a[1],
+  rejectShareConversionRequest: a => a[1],
+  reopenPeriod: a => a[1],
+  reviewKyc: a => a[3],
+  submitPaymentRequest: a => a[0]?.notes,
+};
+
 let auditDepth = 0;
 const isFailure = (r: any) => r === null || r === false || (r && typeof r === 'object' && r.success === false);
 Object.entries(AUDITED).forEach(([name, meta]) => {
@@ -2458,6 +2535,16 @@ Object.entries(AUDITED).forEach(([name, meta]) => {
   const original = store[name];
   if (typeof original !== 'function') return;
   store[name] = (...args: any[]) => {
+    // the outermost action asks for its reason first (unless the form already collected one)
+    if (auditDepth === 0 && !heldReason && !NO_REASON.has(name) && currentActor.role !== 'SYSTEM') {
+      const given = GIVEN_REASON[name]?.(args)?.trim();
+      if (given && given.length >= 3) holdReason(given);
+      else {
+        let what = name;
+        try { what = meta.describe(args, undefined); } catch { what = meta.entity; }
+        requireReason(what);
+      }
+    }
     auditDepth++;
     let result: any;
     try {
