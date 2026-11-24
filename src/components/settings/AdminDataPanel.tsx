@@ -30,7 +30,7 @@ const SECTIONS: { table: string; label: string }[] = [
 ];
 const LOCKED = new Set(['id', 'verifiedUid', 'accountantUid', 'postedTransactionId', 'viaChat', 'userId']);
 const LOCKED_BY: Record<string, string[]> = {
-  members: ['memberId', 'total', 'savings', 'sharesValue', 'withdrawable'],
+  members: ['memberId', 'loginAllowed', 'total', 'savings', 'sharesValue', 'withdrawable'],
   payment_requests: ['memberId', 'status', 'verifiedBy', 'verifiedAt', 'approvedBy', 'approvedAt', 'tid', 'tidAt', 'payTo', 'payToBy', 'payoutTid', 'payoutAt', 'payoutBy', 'receivedAt'],
   share_conversions: ['memberId', 'status', 'accountantApproved', 'accountantApprovedAt', 'accountantApprovedBy', 'adminApproved', 'adminApprovedAt', 'adminApprovedBy'],
   member_applications: ['memberId', 'status', 'secretaryApproved', 'adminApproved', 'submittedAt'],

@@ -731,9 +731,19 @@ create or replace function public.guard_member_identity() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare e text := lower(trim(coalesce(new.data->>'email', ''))); k text;
 begin
+  -- "loginAllowed": may this member have a login? Only the Admin decides.
+  if tg_op = 'INSERT' and coalesce(current_setting('app.bypass_guard', true), '') <> 'on' then
+    new.data := (new.data - 'loginAllowed')
+      || case when auth.uid() is null or public.is_admin()
+           or exists (select 1 from public.member_applications x where x.member_id = coalesce(new.data->>'memberId', new.id) and x.status = 'APPROVED' and x.admin_approved)
+         then '{"loginAllowed": true}'::jsonb else '{}'::jsonb end;
+  end if;
   if auth.uid() is null or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
   if tg_op = 'UPDATE' then
     new.id := old.id;
+    if not public.is_admin() or not (new.data ? 'loginAllowed') then
+      new.data := (new.data - 'loginAllowed') || case when old.data ? 'loginAllowed' then jsonb_build_object('loginAllowed', old.data->'loginAllowed') else '{}'::jsonb end;
+    end if;
     foreach k in array array['id','memberId'] loop
       new.data := case when old.data ? k then jsonb_set(new.data, array[k], old.data->k) else new.data - k end;
     end loop;
@@ -1492,7 +1502,8 @@ begin
   select * into p from public.profiles where id = p_user;
   if not found or p.role <> 'MEMBER' or p.member_id is not null then return; end if;
   if not exists (select 1 from auth.users where id = p_user and email_confirmed_at is not null) then return; end if;
-  select member_id into m from public.members where trim(email) = lower(trim(p.email)) order by seq limit 1;
+  select member_id into m from public.members
+   where trim(email) = lower(trim(p.email)) and coalesce(public.jbool(data->>'loginAllowed'), false) order by seq limit 1;
   if m is not null then
     perform set_config('app.bypass_guard', 'on', true);
     -- already in the SACCO's records (added by the Admin or Secretary): no KYC
@@ -1585,7 +1596,7 @@ create or replace function public.link_new_member() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
   if auth.uid() is not null and not public.is_staff() then return new; end if;
-  if new.email is not null and new.email <> '' then
+  if new.email is not null and new.email <> '' and coalesce(public.jbool(new.data->>'loginAllowed'), false) then
     perform set_config('app.bypass_guard', 'on', true);
     update public.profiles p set member_id = new.member_id, kyc_exempt = true, full_name = coalesce(nullif(new.name, ''), p.full_name), active = (tg_op = 'INSERT' or p.active) and coalesce(new.status, 'ACTIVE') <> 'SUSPENDED'
      where p.email = new.email and p.role = 'MEMBER' and p.member_id is null
@@ -1597,6 +1608,14 @@ end $$;
 drop trigger if exists link_new_member on public.members;
 create trigger link_new_member after insert or update on public.members
   for each row execute function public.link_new_member();
+
+-- Members who already sign in keep their access
+do $$ begin
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.members m set data = m.data || '{"loginAllowed": true}'::jsonb
+   where not (m.data ? 'loginAllowed') and exists (select 1 from public.profiles p where p.member_id = m.member_id and p.role = 'MEMBER');
+  perform set_config('app.bypass_guard', 'off', true);
+end $$;
 
 -- Members already linked before this rule existed (added by staff, no sign-up application)
 update public.profiles p set kyc_exempt = true
@@ -1611,6 +1630,9 @@ begin
     perform set_config('app.bypass_guard', 'on', true);
     update public.profiles set member_id = new.member_id, full_name = coalesce(nullif(new.full_name, ''), full_name)
      where id = new.user_id and role = 'MEMBER';
+    -- the Admin approved this application, which authorizes the login
+    perform set_config('app.bypass_guard', 'on', true);
+    update public.members set data = data || '{"loginAllowed": true}'::jsonb where member_id = new.member_id;
     perform set_config('app.bypass_guard', 'off', true);
   end if;
   return new;
@@ -1690,6 +1712,7 @@ begin
   perform public.link_member_by_email(auth.uid());
   if exists (select 1 from public.profiles where id = auth.uid() and member_id is not null) then return 'linked'; end if;
   if exists (select 1 from public.staff where trim(email) = e and coalesce(active, true)) then return 'staff'; end if;
+  if exists (select 1 from public.members where trim(email) = e) then return 'waiting'; end if;
   return 'none';
 end $$;
 
@@ -1699,9 +1722,8 @@ do $$ begin
 exception when others then raise notice 'pgcrypto: %', sqlerrm;
 end $$;
 
--- Secretary / Admin gives a member an email + password to sign in with. The login is made here, so no
--- email is sent and no email or sign-up limit applies. Only the Admin can give a new password to a
--- member who already has a login. Never for staff.
+-- Only the Admin gives a member an email + password to sign in with, or a new password. The login is made
+-- here, so no email is sent and no email or sign-up limit applies. Never for staff.
 drop function if exists public.staff_activate_member_login(text);
 drop function if exists public.staff_activate_member_login(text, text);
 drop function if exists public.staff_prepare_member_login(text);
@@ -1711,7 +1733,7 @@ declare
   e text := lower(trim(coalesce(p_email, ''))); pw text := coalesce(p_password, ''); why text := trim(coalesce(p_reason, ''));
   u record; m record; lid uuid; uid uuid; done text; aid text := 'AUD-' || replace(gen_random_uuid()::text, '-', ''); hash text; mid text;
 begin
-  if not public.has_task('member_registration') then raise exception 'Only the Secretary or Admin can give members a login.'; end if;
+  if not public.is_admin() then raise exception 'Only the Admin can give members a login.'; end if;
   if e !~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$' then raise exception 'Enter a valid email.'; end if;
   if length(pw) < 10 or octet_length(pw) > 72 or pw !~ '[A-Za-z]' or pw !~ '[0-9]' then
     raise exception 'Password: at least 10 characters, with letters and numbers.';
@@ -1770,16 +1792,42 @@ begin
     insert into auth.identities (id, user_id, provider_id, provider, identity_data, created_at, updated_at, last_sign_in_at)
     values (gen_random_uuid(), uid, uid::text, 'email', jsonb_build_object('sub', uid::text, 'email', e, 'email_verified', true), now(), now(), now());
   end if;
-  if p_member_id is not null and lower(trim(coalesce(m.email, ''))) <> e then
+  if p_member_id is not null then
     perform set_config('app.bypass_guard', 'on', true);
-    update public.members set data = data || jsonb_build_object('email', e) where id = m.id;
+    update public.members set data = data || jsonb_build_object('email', e, 'loginAllowed', true) where id = m.id;
     perform set_config('app.bypass_guard', 'off', true);
   end if;
   perform public.link_member_by_email(uid);
   select member_id into mid from public.profiles where id = uid;
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.profiles set active = true where member_id = mid and role = 'MEMBER' and not active
+     and exists (select 1 from public.members x where x.member_id = mid and coalesce(x.status, '') <> 'SUSPENDED');
+  perform set_config('app.bypass_guard', 'off', true);
   insert into public.audit_log (id, data) values (aid, jsonb_build_object('id', aid, 'at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
     'action', 'setMemberLogin', 'entity', 'Member', 'entityId', coalesce(mid, e), 'summary', done || ' ' || e || coalesce(' (' || mid || ')', ''), 'reason', left(why, 300)));
   return done;
+end $$;
+
+-- The Admin authorizes a member's login without choosing a password (for example they use Google, or sign
+-- up themselves with that email and confirm it)
+create or replace function public.authorize_member_login(p_member_id text, p_reason text) returns text
+language plpgsql security definer set search_path = public as $$
+declare m record; why text := trim(coalesce(p_reason, '')); aid text := 'AUD-' || replace(gen_random_uuid()::text, '-', '');
+begin
+  if not public.is_admin() then raise exception 'Only the Admin can authorize a member login.'; end if;
+  if length(why) < 3 then raise exception 'Give a reason.'; end if;
+  select * into m from public.members where member_id = p_member_id for update;
+  if not found then raise exception 'Member not found.'; end if;
+  if coalesce(trim(m.email), '') = '' then raise exception 'Add the member''s email first.'; end if;
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.members set data = data || '{"loginAllowed": true}'::jsonb where id = m.id;
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.profiles set active = true where member_id = p_member_id and role = 'MEMBER' and not active
+     and exists (select 1 from public.members x where x.member_id = p_member_id and coalesce(x.status, '') <> 'SUSPENDED');
+  perform set_config('app.bypass_guard', 'off', true);
+  insert into public.audit_log (id, data) values (aid, jsonb_build_object('id', aid, 'at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'action', 'authorizeMemberLogin', 'entity', 'Member', 'entityId', p_member_id, 'summary', 'Authorized the login of ' || coalesce(m.name, '') || ' (' || p_member_id || ')', 'reason', left(why, 300)));
+  return 'Login authorized for ' || coalesce(m.name, p_member_id) || '.';
 end $$;
 
 -- ════════════════════════════════════════════════════════════════════════════
@@ -1960,6 +2008,8 @@ revoke all on function public.approve_share_conversion(text) from public, anon;
 grant execute on function public.approve_share_conversion(text) to authenticated;
 revoke all on function public.member_totals(jsonb) from public, anon, authenticated;
 revoke all on function public.member_take(jsonb, numeric) from public, anon, authenticated;
+revoke all on function public.authorize_member_login(text, text) from public, anon;
+grant execute on function public.authorize_member_login(text, text) to authenticated;
 revoke all on function public.set_member_login(text, text, text, text, text) from public, anon;
 grant execute on function public.set_member_login(text, text, text, text, text) to authenticated;
 

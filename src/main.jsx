@@ -5,7 +5,7 @@ import { BrowserRouter } from 'react-router-dom';
 import App from './App';
 import './index.css';
 import { initTheme } from './services/theme.ts';
-import { database } from './services/database.ts';
+import { database, savedSignIn } from './services/database.ts';
 import { supabase } from './services/supabase.ts';
 import { SaccoFarmStore } from './services/saccoFarmStore.ts';
 import { getSession, setSession, clearSession } from './services/api.ts';
@@ -43,12 +43,18 @@ window.addEventListener('dc_db_rejected', (e) => {
 supabase.auth.onAuthStateChange((event, sbSession) => {
   const s = getSession();
   if (!s?.backend) return;
-  if (event === 'SIGNED_OUT' || (event === 'INITIAL_SESSION' && !sbSession)) {
+  // without internet the sign-in cannot be renewed yet: stay signed in on this device
+  if (event === 'SIGNED_OUT' || (event === 'INITIAL_SESSION' && !sbSession && navigator.onLine !== false && !savedSignIn())) {
     clearSession();
   } else if (sbSession && sbSession.user.id === s.id && sbSession.access_token !== s.token) {
     setSession({ ...s, token: sbSession.access_token });
   }
 });
+
+// Opens without internet: the app itself is kept on the device
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => {}); });
+}
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>

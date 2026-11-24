@@ -31,6 +31,7 @@ import {
 } from '../../services/saccoFarmStore';
 import AccountingWorkspace from '../../components/accounting/AccountingWorkspace';
 import PaymentRequestQueue from '../../components/approvals/PaymentRequestQueue';
+import LoginApprovals, { waitingForLogin } from '../../components/members/LoginApprovals';
 import AdminDataPanel from '../../components/settings/AdminDataPanel';
 import SaccoAIAdvisor from '../../components/ai/SaccoAIAdvisor';
 import PeriodCloseDividends from '../../components/accounting/PeriodCloseDividends';
@@ -634,8 +635,9 @@ export default function AdminPortal() {
       setNewMemberBusy(true);
       let memberId = '';
       try {
-        memberId = await api.reserveMemberNo();
-        await api.createMemberLogin(newMemberEmail, newMemberPassword, newMemberName, reason);
+        // without internet the member is added now and the login is given later
+        if (navigator.onLine !== false) memberId = await api.reserveMemberNo();
+        if (navigator.onLine !== false) await api.createMemberLogin(newMemberEmail, newMemberPassword, newMemberName, reason);
       } catch (err: any) {
         setNewMemberError(err?.message || 'Could not create the login.');
         setNewMemberBusy(false);
@@ -654,7 +656,7 @@ export default function AdminPortal() {
         jul: 0, aug: 0, sep: 0, oct: 0, nov: 0, dec: 0,
         adminFee: 50000, shares: 0,
       });
-      setNewMemberLogin({ name: newMemberName, email: newMemberEmail.toLowerCase().trim(), password: newMemberPassword });
+      if (navigator.onLine !== false) setNewMemberLogin({ name: newMemberName, email: newMemberEmail.toLowerCase().trim(), password: newMemberPassword });
       setNewMemberPassword('');
       notify(`New member ${newMemberName} registered successfully!`);
       setNewMemberName(''); setNewMemberPhone(''); setNewMemberEmail(''); setNewMemberNin('');
@@ -1473,7 +1475,7 @@ export default function AdminPortal() {
     const pendingMemberRegCount = memberApps.filter(a => !a.adminApproved && a.status === 'PENDING_APPROVAL').length;
     const pendingShareConvCount = shareConversionRequests.filter(r => !r.adminApproved && r.status === 'PENDING').length;
     const pendingPaymentCount = paymentRequests.filter(r => r.status === 'VERIFIED_AWAITING_ADMIN').length;
-    const totalPendingApprovals = pendingPaymentCount + pendingMemberRegCount + pendingShareConvCount;
+    const totalPendingApprovals = pendingPaymentCount + pendingMemberRegCount + pendingShareConvCount + waitingForLogin(members).length;
 
   // ── Nav items ────────────────────────────────────────────────────────────────
   const navItems: { id: TabId; label: string; icon: React.ReactNode; badge?: string | number }[] = [
@@ -3075,6 +3077,8 @@ export default function AdminPortal() {
           {/* ── APPROVALS TAB ───────────────────────────────────────────── */}
           {activeTab === 'approvals' && (
             <div className="space-y-8">
+              <LoginApprovals onNotify={notify} />
+
               {/* SECTION 1: Member Registrations Dual-Control Approval */}
               <div className="space-y-4">
                 <div>

@@ -2,6 +2,7 @@
  * Diaspora Connect - Enterprise API Client Service
  */
 import { captchaToken } from './captcha';
+import { forgetLock, rememberForLock } from './lock';
 import { supabase, accessToken, SUPABASE_URL, SUPABASE_ANON_KEY } from './supabase';
 
 export const API_BASE_URL = import.meta.env.VITE_API_URL || 'https://api.diasporaconnectt.com';
@@ -38,6 +39,7 @@ export function setSession(session: UserSession) {
 
 export function clearSession() {
   localStorage.removeItem(SESSION_KEY);
+  forgetLock();
   supabase.auth.signOut().catch(() => {});
   window.dispatchEvent(new Event('dc_auth_change'));
 }
@@ -123,6 +125,7 @@ export const api = {
       if (/fetch|network/i.test(error.message)) throw new Error('Cannot reach the SACCO server. Check your internet connection.');
       throw new Error(error.message);
     }
+    await rememberForLock(cleanPass);
     return api.completeSignIn(data.user!.id, data.session!.access_token);
   },
 
@@ -186,6 +189,9 @@ export const api = {
       if (link === 'linked') {
         const again = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle();
         if (again.data) profile = again.data;
+      } else if (link === 'waiting') {
+        await supabase.auth.signOut();
+        throw new Error('Your login is waiting for the Admin to authorize it.');
       } else if (link === 'staff') {
         await supabase.auth.signOut();
         throw new Error(`${profile.email} is in the staff list but its role is not active. In Supabase, run roles.sql with this email (Admin), or save this person again in Settings → Task Assignments.`);
@@ -237,7 +243,14 @@ export const api = {
     return { applicationId, needsEmailConfirmation: !data.session };
   },
 
-  /** Secretary / Admin: the database makes the login (no email is sent, so no email limit). The Admin can also
+  /** Admin only: lets a member sign in with the login they make themselves (Google or sign-up). */
+  async authorizeMemberLogin(memberId: string, reason: string): Promise<string> {
+    const { data, error } = await supabase.rpc('authorize_member_login', { p_member_id: memberId, p_reason: reason });
+    if (error) throw new Error(error.code === 'PGRST202' ? 'Run the latest supabase/schema.sql in Supabase first.' : error.message);
+    return String(data);
+  },
+
+  /** Admin only: the database makes the login (no email is sent, so no email limit). The Admin can also
    *  give a new password to a member who already has a login. */
   async createMemberLogin(email: string, password: string, fullName: string, reason: string, memberId?: string): Promise<void> {
     const { error } = await supabase.rpc('set_member_login', { p_email: email, p_password: password, p_name: fullName, p_reason: reason, p_member_id: memberId ?? null });

@@ -59,9 +59,9 @@
 6. **Other staff:** in the portal go to **Settings → Task Assignments → Add staff** and add each person with
    their role. Then create their login under **Authentication → Users → Add user** (auto confirm). The role is
    applied automatically. Assign their tasks in the same Settings page.
-7. **Members added by the Secretary:** Secretary portal → **Register Member** → fill in the email and a
-   sign-in password (or tap **Generate**) → Register. The login works straight away; give the member the
-   email and password shown. They can change it any time with **Forgot password?**.
+7. **Member logins are authorized by the Admin only.** The Secretary registers members; the Admin opens
+   **Approvals → Member logins waiting for you** and either sets **Sign-in details** (email and password) or presses
+   **Authorize** (the member uses Google, or signs up with that email).
    **Existing members** (another way): create a login with the member's email (**Add user**, or **Invite user** so they
    choose their own password). It is linked to their member record automatically by email.
 8. **New members** use **Sign Up** on the website: their details, a password, then the code sent to their email.

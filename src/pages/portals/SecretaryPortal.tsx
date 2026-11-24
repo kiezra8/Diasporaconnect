@@ -6,7 +6,6 @@ import { applyTheme, getTheme } from '../../services/theme';
 import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
 import ExchangeRates from '../../components/ExchangeRates';
 import OtherSelect from '../../components/OtherSelect';
-import GiveLogin from '../../components/members/MemberLogin';
 import ReasonHistory from '../../components/ReasonHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import { SaccoFarmStore, SaccoMember, MEMBER_TYPES, requireReason, holdReason } from '../../services/saccoFarmStore';
@@ -97,10 +96,8 @@ export default function SecretaryPortal() {
   const [ninOrPassport, setNinOrPassport] = useState('');
   const [occupation, setOccupation] = useState('');
   const [nextOfKin, setNextOfKin] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
   const [registering, setRegistering] = useState(false);
   const [registerError, setRegisterError] = useState('');
-  const [createdLogin, setCreatedLogin] = useState<{ name: string; email: string; password: string } | null>(null);
 
   // Financial request statuses (Sec. can see status, NOT amounts or balances)
   const requestStatuses = SaccoFarmStore.getPaymentRequests().map(r => ({
@@ -200,27 +197,17 @@ export default function SecretaryPortal() {
     };
   }, []);
 
-  const generatePassword = () => {
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
-    const bytes = crypto.getRandomValues(new Uint32Array(12));
-    let p = Array.from(bytes, b => chars[b % chars.length]).join('');
-    if (!/[0-9]/.test(p)) p = p.slice(0, 11) + String(bytes[0] % 10);
-    if (!/[A-Za-z]/.test(p)) p = 'K' + p.slice(1);
-    setLoginPassword(p);
-  };
-
   const handleRegisterMember = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!fullName || !phone || !email || !loginPassword || registering) return;
+    if (!fullName || !phone || !email || registering) return;
     const reason = requireReason(`Register ${fullName}`);
     setRegisterError('');
     setRegistering(true);
     let memberId = '';
     try {
-      memberId = await api.reserveMemberNo();
-      await api.createMemberLogin(email, loginPassword, fullName, reason);
+      memberId = navigator.onLine === false ? '' : await api.reserveMemberNo();
     } catch (err: any) {
-      setRegisterError(err?.message || 'Could not create the login.');
+      setRegisterError(err?.message || 'Could not register the member.');
       setRegistering(false);
       return;
     }
@@ -241,9 +228,7 @@ export default function SecretaryPortal() {
       adminFee: 50000, shares: 0,
     });
 
-    setCreatedLogin({ name: fullName, email: email.toLowerCase().trim(), password: loginPassword });
-    notify(`${fullName} registered. Their login is ready.`);
-    setLoginPassword('');
+    notify(`${fullName} registered. The Admin authorizes their login.`);
     setFullName(''); setEmail(''); setPhone(''); setNinOrPassport(''); setOccupation(''); setNextOfKin('');
     reloadData();
   };
@@ -426,7 +411,7 @@ export default function SecretaryPortal() {
               <MyTasksCard actor={{ name: session?.fullName || 'Staff', role: session?.role || 'SECRETARY', email: session?.email }} />
               <div>
                 <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">Register New Member</h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">The member signs in with the email and password you give them.</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">The Admin authorizes the member’s login.</p>
               </div>
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-xl">
                 <form onSubmit={handleRegisterMember} className="space-y-5 text-xs">
@@ -465,59 +450,16 @@ export default function SecretaryPortal() {
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">Sign-in Password *</label>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        required
-                        minLength={10}
-                        autoComplete="new-password"
-                        value={loginPassword}
-                        onChange={e => setLoginPassword(e.target.value)}
-                        placeholder="At least 10 characters, letters and numbers"
-                        className="flex-1 min-w-0 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 font-mono text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
-                      />
-                      <button type="button" onClick={generatePassword} className="px-3.5 rounded-xl border border-slate-200 dark:border-slate-800 font-bold text-slate-600 dark:text-slate-300 hover:border-emerald-500">
-                        Generate
-                      </button>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Give the member this email and password to sign in.</p>
-                  </div>
-
                   {registerError && (
                     <p className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 font-semibold">{registerError}</p>
                   )}
 
                   <button type="submit" disabled={registering} className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-slate-900 dark:text-white font-extrabold text-sm transition shadow-lg flex items-center justify-center gap-2">
                     <UserPlus className="w-4 h-4" />
-                    {registering ? 'Creating login…' : 'Register Member'}
+                    {registering ? 'Registering…' : 'Register Member'}
                   </button>
                 </form>
               </div>
-              {createdLogin && (
-                <div className="bg-white dark:bg-slate-900 border border-emerald-500/40 rounded-3xl p-6 shadow-xl space-y-3 text-xs">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-extrabold text-slate-900 dark:text-white">Login ready for {createdLogin.name}</p>
-                      <p className="text-slate-500 dark:text-slate-400">Give these to the member. They sign in at diasporaconnectt.com/signin.</p>
-                    </div>
-                    <button onClick={() => setCreatedLogin(null)} aria-label="Close" className="p-1 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white"><X className="w-4 h-4" /></button>
-                  </div>
-                  <div className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                    <span className="font-bold text-slate-500">Email</span><span className="font-mono text-slate-900 dark:text-white break-all">{createdLogin.email}</span>
-                    <span className="font-bold text-slate-500">Password</span><span className="font-mono text-slate-900 dark:text-white break-all">{createdLogin.password}</span>
-                  </div>
-                  <button
-                    onClick={() => { navigator.clipboard?.writeText(`Diaspora Connect sign-in
-Email: ${createdLogin.email}
-Password: ${createdLogin.password}`).then(() => notify('Copied.')).catch(() => {}); }}
-                    className="w-full py-2.5 rounded-2xl border border-emerald-500/40 text-emerald-700 dark:text-emerald-400 font-bold hover:bg-emerald-500/10"
-                  >
-                    Copy email and password
-                  </button>
-                </div>
-              )}
             </div>
           )}
 
@@ -884,7 +826,6 @@ Password: ${createdLogin.password}`).then(() => notify('Copied.')).catch(() => {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <GiveLogin key={selectedMember.memberId} member={selectedMember} />
 
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div className="bg-slate-50 dark:bg-slate-950 p-3 rounded-2xl border border-slate-200 dark:border-slate-800">

@@ -58,7 +58,7 @@ function Media({ m }: { m: ChatMessage }) {
     if (m.path) mediaUrl(m.path).then(u => on && setUrl(u)).catch(() => on && setFailed(true));
     return () => { on = false; };
   }, [m.path]);
-  if (failed) return <span className="italic opacity-70">{m.kind === 'image' ? 'Photo' : 'Voice note'} not available offline</span>;
+  if (failed) return <span className="italic opacity-70">{m.kind === 'image' ? 'Photo' : 'Voice note'} not available now</span>;
   if (!url) return <span className="opacity-70">…</span>;
   return m.kind === 'image'
     ? <a href={url} target="_blank" rel="noopener noreferrer"><img src={url} alt="Photo" className="max-h-64 rounded-xl" /></a>

@@ -200,6 +200,10 @@ function schedulePush(key: string): Promise<void> {
 
 async function pushKey(key: string) {
   if (!active || !ready.has(key)) return;
+  // no internet, or the sign-in could not be renewed yet: kept on this device and sent later
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) { connected = false; return; }
+  const { data: auth } = await supabase.auth.getSession();
+  if (!auth.session) { connected = false; return; }
   if (key in SETTINGS) return pushSetting(key);
   const cfg = BY_KEY.get(key)!;
   const list: Row[] = Array.isArray(readLocal(key)) ? readLocal(key) : [];
@@ -244,8 +248,16 @@ async function pushKey(key: string) {
         for (const c of chunk) {
           const one = await supabase.from(cfg.table).insert({ id: c.id, data: c.data });
           if (!one.error) known[c.id] = c.h;
-          // the number is already taken by another record: never overwrite it
-          else if (one.error.code === '23505' || isDenied(one.error)) denied = true;
+          else if (one.error.code === '23505') {
+            // the number is already taken. Saved earlier by this device (the answer was lost)? Then nothing to do.
+            const { data: there } = await supabase.from(cfg.table).select('data').eq('id', c.id).maybeSingle();
+            const same = there?.data && stable(pick(there.data, c.data)) === stable(c.data);
+            if (same) known[c.id] = c.h;
+            // a member added without internet got a number someone else used meanwhile: give a new one
+            else if (cfg.table === 'members' && writer) await renumberMember(c.id);
+            else denied = true;
+          }
+          else if (isDenied(one.error)) denied = true;
           else throw one.error;
         }
         continue;
@@ -270,6 +282,19 @@ async function pushKey(key: string) {
   saveMeta();
   // not allowed (e.g. a Board member editing): put back what the database has
   if (denied) await pullTable(cfg, false).catch(() => {});
+}
+
+/** The fields of `full` that `part` has (the database adds some of its own). */
+const pick = (full: Row, part: Row): Row => Object.fromEntries(Object.keys(part).map(k => [k, full[k]]));
+
+async function renumberMember(oldId: string) {
+  const { data: no, error } = await supabase.rpc('reserve_member_no');
+  if (error || !no) throw error || new Error('no number');
+  const list: Row[] = readLocal(STORAGE_KEYS.MEMBERS) || [];
+  writeLocal(STORAGE_KEYS.MEMBERS, list.map(m => (m.id === oldId ? { ...m, id: no, memberId: no } : m)));
+  again.add(STORAGE_KEYS.MEMBERS); // send it under its new number, and fetch the record that owns the old one
+  setTimeout(() => { pullTable(BY_KEY.get(STORAGE_KEYS.MEMBERS)!, true).catch(() => {}); }, 1500);
+  announce();
 }
 
 async function pushSetting(key: string) {
@@ -370,9 +395,39 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 }
 
 // ── start / stop ────────────────────────────────────────────────────────────
+// Work not sent yet when someone else signs in on this device is put aside and returns with its owner
+const UNSENT = 'dc_unsent_';
+function keepUnsent() {
+  if (!meta.owner) return;
+  const bag: Record<string, Row[]> = {};
+  for (const cfg of TABLES) {
+    const known = meta.rows[cfg.key] || {};
+    const list = readLocal(cfg.key);
+    const mine = Array.isArray(list) ? list.filter((r: Row) => { const id = cfg.idOf(r); return id && known[id] !== hashOf(r); }) : [];
+    if (mine.length) bag[cfg.key] = mine;
+  }
+  if (!Object.keys(bag).length) return;
+  try { writeLocal(UNSENT + meta.owner, { rows: bag }); } catch { /* device is full */ }
+}
+/** Puts this person's put-aside work back into a list that was just loaded. */
+function restoreUnsent(uid: string, cfg: TableCfg) {
+  const mine: Row[] | undefined = readLocal(UNSENT + uid)?.rows?.[cfg.key];
+  if (!mine?.length) return;
+  const list: Row[] = readLocal(cfg.key) || [];
+  for (const row of mine) {
+    const i = list.findIndex(x => cfg.idOf(x) === cfg.idOf(row));
+    if (i >= 0) list[i] = row; else if (cfg.order === 'desc') list.unshift(row); else list.push(row);
+  }
+  writeLocal(cfg.key, list);
+  announce();
+}
+
 async function loadEverything(uid: string) {
   const sameUser = meta.owner === uid;
-  if (!sameUser) meta = { owner: uid, rows: {}, settings: {} };
+  if (!sameUser) {
+    keepUnsent();
+    meta = { owner: uid, rows: {}, settings: {} };
+  }
 
   // settings
   const foundSettings = await pullSettings();
@@ -416,15 +471,47 @@ async function loadEverything(uid: string) {
       meta.rows[cfg.key] = nextMeta;
       if (stable(remote) !== stable(local)) { writeLocal(cfg.key, remote); announce(); }
       saveMeta();
+      if (!sameUser) { restoreUnsent(uid, cfg); await schedulePush(cfg.key); }
     } else {
       await pullTable(cfg, true, remotes[vi]);
     }
   }
+  if (!sameUser) localStorage.removeItem(UNSENT + uid);
   saveMeta();
 }
 
 async function flushAll() {
   for (const key of [...ready]) await schedulePush(key);
+}
+
+let needsReload = false;
+let returning = false;
+/** Internet is back: renew the sign-in, send what was done here, then fetch what others did. */
+async function comeBack() {
+  if (!active || returning) return;
+  returning = true;
+  try {
+    const { data } = await supabase.auth.getSession();
+    if (!data.session) return;
+    await flushAll();
+    await pullSettings();
+    await mapLimit(TABLES.filter(t => !isHidden(t)), 4, t => pullTable(t, true));
+    subscribe();
+    needsReload = false;
+    connected = true;
+    database.flushSms();
+  } catch { /* tried again in 30 seconds */ } finally { returning = false; }
+}
+
+/** Supabase keeps the sign-in here; it is still there when it only could not be renewed without internet. */
+export function savedSignIn(): boolean {
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i) || '';
+      if (/^sb-.*-auth-token$/.test(k) && localStorage.getItem(k)) return true;
+    }
+  } catch { /* ignore */ }
+  return false;
 }
 
 export const database = {
@@ -435,12 +522,15 @@ export const database = {
   async start() {
     const s: any = getSession();
     const { data } = await supabase.auth.getSession();
-    const uid = data.session?.user?.id;
+    let uid = data.session?.user?.id;
+    // opened without internet: work from this device's copy, for the person it belongs to
+    if (!uid && s?.backend && savedSignIn()) { loadMeta(); if (meta.owner === s.id) uid = s.id; }
     if (!s?.backend || !uid) { database.stop(); return; }
+    const offline = !data.session;
     if (active && meta.owner === uid) return;
 
     // The role saved in this browser could have been edited; the database's record is the truth
-    const { data: profile, error: profileError } = await supabase.from('profiles').select('role, member_id, active, full_name, email, kyc_exempt').eq('id', uid).maybeSingle();
+    const { data: profile, error: profileError } = offline ? { data: null, error: { message: 'no internet' } as any } : await supabase.from('profiles').select('role, member_id, active, full_name, email, kyc_exempt').eq('id', uid).maybeSingle();
     if (!profileError) {
       if (!profile || !profile.active || (profile.role === 'MEMBER' && !profile.member_id)) { clearSession(); return; }
       // staff sessions must have passed two-step login; members' too once they turned it on
@@ -458,27 +548,31 @@ export const database = {
     memberId = role === 'MEMBER' ? (s.memberNumber || '') : '';
     ready.clear();
     loadMeta();
+    const mine = meta.owner === uid;
     try {
+      if (offline) throw new Error('no internet');
       await loadEverything(uid);
       connected = true;
     } catch {
       connected = false;
-      TABLES.forEach(t => ready.add(t.key));
-      Object.keys(SETTINGS).forEach(k => ready.add(k));
+      if (mine) {
+        TABLES.forEach(t => ready.add(t.key));
+        Object.keys(SETTINGS).forEach(k => ready.add(k));
+      } else {
+        // first sign-in on this device and the internet dropped: nothing is sent until everything has loaded
+        active = false;
+        ready.clear();
+        setTimeout(() => { database.start(); }, 10000);
+        return;
+      }
     }
+    needsReload = !connected;
     subscribe();
     database.flushSms();
     if (!retryTimer) {
-      retryTimer = setInterval(() => { if (active) flushAll(); }, 30000);
-      // back online: wait a random few seconds so thousands of devices don't reload at the same moment
-      window.addEventListener('online', () => {
-        if (!active) return;
-        setTimeout(() => {
-          if (!active) return;
-          flushAll();
-          mapLimit(TABLES.filter(t => !isHidden(t)), 4, t => pullTable(t, true).catch(() => {}));
-        }, Math.random() * 15000);
-      });
+      retryTimer = setInterval(() => { if (active && navigator.onLine !== false) { if (needsReload) comeBack(); else flushAll(); } }, 30000);
+      // the internet is back: wait a random few seconds so thousands of devices don't reload at the same moment
+      window.addEventListener('online', () => setTimeout(comeBack, Math.random() * 8000));
       window.addEventListener('dc_sms_queued', (e: any) => { if (active) sendSms(e.detail); });
     }
   },
