@@ -1,7 +1,6 @@
 /**
  * Diaspora Connect - Enterprise API Client Service
  */
-import { createClient } from '@supabase/supabase-js';
 import { captchaToken } from './captcha';
 import { supabase, accessToken, SUPABASE_URL, SUPABASE_ANON_KEY } from './supabase';
 
@@ -238,28 +237,11 @@ export const api = {
     return { applicationId, needsEmailConfirmation: !data.session };
   },
 
-  /** Secretary / Admin: create a member's login with an email and password they hand to the member.
-   *  Uses a separate, throw-away client so the staff member stays signed in. */
-  async createMemberLogin(email: string, password: string, fullName: string, phone: string): Promise<void> {
-    const e = (email || '').toLowerCase().trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw new Error('Enter a valid email.');
-    if (password.length < 10 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
-      throw new Error('Password: at least 10 characters, with letters and numbers.');
-    }
-    // checked first, so nothing is created when it is not allowed
-    const { error: prepErr } = await supabase.rpc('staff_prepare_member_login', { p_email: e });
-    if (prepErr) throw new Error(prepErr.code === 'PGRST202' ? 'Run the latest supabase/schema.sql in Supabase first.' : prepErr.message);
-    const code = `${crypto.randomUUID()}${crypto.randomUUID()}`;
-    const temp = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'dc-member-login-create' },
-    });
-    const { data, error } = await temp.auth.signUp({
-      email: e, password, options: { captchaToken: await captchaToken(), data: { full_name: fullName, phone, staff_code: code } },
-    });
-    if (error) throw new Error(/registered|exists/i.test(error.message) ? `${e} already has a login.` : emailProblem(error));
-    if (!data.user || (data.user.identities && data.user.identities.length === 0)) throw new Error(`${e} already has a login.`);
-    const { error: actErr } = await supabase.rpc('staff_activate_member_login', { p_email: e, p_code: code });
-    if (actErr) throw new Error(actErr.message);
+  /** Secretary / Admin: the database makes the login (no email is sent, so no email limit). The Admin can also
+   *  give a new password to a member who already has a login. */
+  async createMemberLogin(email: string, password: string, fullName: string, reason: string, memberId?: string): Promise<void> {
+    const { error } = await supabase.rpc('set_member_login', { p_email: email, p_password: password, p_name: fullName, p_reason: reason, p_member_id: memberId ?? null });
+    if (error) throw new Error(error.code === 'PGRST202' ? 'Run the latest supabase/schema.sql in Supabase first.' : error.message);
   },
 
   async submitApplication(userId: string, app: MembershipApplication): Promise<string> {

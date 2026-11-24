@@ -635,7 +635,7 @@ export default function AdminPortal() {
       let memberId = '';
       try {
         memberId = await api.reserveMemberNo();
-        await api.createMemberLogin(newMemberEmail, newMemberPassword, newMemberName, newMemberPhone);
+        await api.createMemberLogin(newMemberEmail, newMemberPassword, newMemberName, reason);
       } catch (err: any) {
         setNewMemberError(err?.message || 'Could not create the login.');
         setNewMemberBusy(false);
@@ -3405,28 +3405,6 @@ export default function AdminPortal() {
               <TaskAssignmentsPanel onNotify={notify} />
               <SmsCenterPanel onNotify={notify} />
               <AuditTrailPanel />
-
-              {/* Section 4: Danger Zone */}
-              <div className="bg-white dark:bg-slate-900 border border-rose-500/20 rounded-2xl p-5">
-                <h4 className="text-sm font-bold text-rose-500 mb-3">Danger Zone</h4>
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                    <div>
-                      <p className="text-xs font-bold text-slate-900 dark:text-white">Clear This Device</p>
-                      <p className="text-[11px] text-slate-400">Removes the copy saved in this browser and signs out. Records in the database are kept.</p>
-                    </div>
-                    <button
-                      onClick={() => {
-                        if (confirm('Clear the copy saved on this device and sign out? Records in the database are not deleted.')) {
-                          localStorage.clear();
-                          window.location.reload();
-                        }
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-rose-900/30 hover:bg-rose-900/50 text-rose-400 border border-rose-500/30 text-xs font-bold"
-                    >CLEAR</button>
-                  </div>
-                </div>
-              </div>
             </div>
             )
           )}

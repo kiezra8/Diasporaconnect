@@ -218,7 +218,7 @@ export default function SecretaryPortal() {
     let memberId = '';
     try {
       memberId = await api.reserveMemberNo();
-      await api.createMemberLogin(email, loginPassword, fullName, phone);
+      await api.createMemberLogin(email, loginPassword, fullName, reason);
     } catch (err: any) {
       setRegisterError(err?.message || 'Could not create the login.');
       setRegistering(false);

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { api } from '../../services/api';
-import { SaccoFarmStore, SaccoMember, requireReason } from '../../services/saccoFarmStore';
+import { api, getSession } from '../../services/api';
+import { SaccoMember, requireReason } from '../../services/saccoFarmStore';
 
 export function newPassword(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz';
@@ -35,7 +35,9 @@ export function LoginReady({ name, email, password, onClose }: { name: string; e
 /** For a member already in the records: gives them an email + password to sign in with (no KYC). */
 export default function GiveLogin({ member }: { member: SaccoMember }) {
   const [open, setOpen] = useState(false);
+  const [email, setEmail] = useState(member.email || '');
   const [password, setPassword] = useState('');
+  const isAdmin = getSession()?.role === 'ADMIN';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState<{ email: string; password: string } | null>(null);
@@ -46,23 +48,24 @@ export default function GiveLogin({ member }: { member: SaccoMember }) {
     const reason = requireReason(what);
     setBusy(true); setError('');
     try {
-      await api.createMemberLogin(member.email, password, member.name, member.phone);
-      SaccoFarmStore.audit('createMemberLogin', 'Member', member.memberId, `Gave ${member.name} a login (${member.email})`, undefined, reason);
-      setDone({ email: member.email.toLowerCase().trim(), password });
+      await api.createMemberLogin(email, password, member.name, reason, member.memberId);
+            setDone({ email: email.toLowerCase().trim(), password });
       setPassword(''); setOpen(false);
     } catch (err: any) { setError(err?.message || 'Could not create the login.'); }
     setBusy(false);
   };
 
   if (done) return <LoginReady name={member.name} {...done} onClose={() => setDone(null)} />;
-  if (!open) return <button type="button" onClick={() => setOpen(true)} className="px-4 py-2 rounded-xl border border-emerald-500/40 text-emerald-700 dark:text-emerald-400 font-bold text-xs hover:bg-emerald-500/10">Give login</button>;
-  if (!member.email) return <p className="text-xs text-rose-600 font-semibold">Add this member’s email first.</p>;
+  if (!open) return <button type="button" onClick={() => setOpen(true)} className="px-4 py-2 rounded-xl border border-emerald-500/40 text-emerald-700 dark:text-emerald-400 font-bold text-xs hover:bg-emerald-500/10">Sign-in details</button>;
+  if (!member.email && !isAdmin) return <p className="text-xs text-rose-600 font-semibold">Add this member’s email first.</p>;
   return (
     <form onSubmit={create} className="space-y-2 text-xs">
-      <p className="font-mono text-slate-600 dark:text-slate-300 break-all">{member.email}</p>
+      {isAdmin
+        ? <input type="email" required value={email} onChange={e => setEmail(e.target.value)} placeholder="Email" aria-label="Email" className={`${input} w-full`} />
+        : <p className="font-mono text-slate-600 dark:text-slate-300 break-all">{member.email}</p>}
       <PasswordField value={password} onChange={setPassword} required />
       {error && <p className="text-rose-600 font-semibold">{error}</p>}
-      <button type="submit" disabled={busy} className="px-4 py-2 rounded-xl bg-emerald-600 disabled:opacity-60 text-white font-bold">{busy ? 'Creating…' : 'Create login'}</button>
+      <button type="submit" disabled={busy} className="px-4 py-2 rounded-xl bg-emerald-600 disabled:opacity-60 text-white font-bold">{busy ? 'Saving…' : 'Save'}</button>
     </form>
   );
 }

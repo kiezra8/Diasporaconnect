@@ -1693,50 +1693,93 @@ begin
   return 'none';
 end $$;
 
--- Secretary / Admin gives a member an email + password to sign in with. Two steps around the
--- normal sign-up: "prepare" checks it is allowed, "activate" confirms the new login. A one-time
--- code ties both together, so a login somebody else made with that email is never activated.
-drop function if exists public.staff_activate_member_login(text);
-create or replace function public.staff_prepare_member_login(p_email text) returns void
-language plpgsql security definer set search_path = public as $$
-declare u record; e text := lower(trim(coalesce(p_email, '')));
-begin
-  if not public.has_task('member_registration') then
-    raise exception 'Only the Secretary or Admin can create member logins.';
-  end if;
-  if exists (select 1 from public.staff where lower(email) = e) then
-    raise exception '% is a staff email. Staff logins are created by the Admin in Supabase.', e;
-  end if;
-  select id, email_confirmed_at, last_sign_in_at into u from auth.users where lower(email) = e;
-  if not found then return; end if;
-  if u.email_confirmed_at is not null or u.last_sign_in_at is not null then
-    raise exception '% already has a login. The member can use "Forgot password?" on the sign-in page.', e;
-  end if;
-  if exists (select 1 from public.member_applications where user_id = u.id) then
-    raise exception '% has already applied on the website. Approve the application instead.', e;
-  end if;
-  delete from auth.users where id = u.id;   -- an unfinished sign-up that was never confirmed or used
+-- password hashing (already on in Supabase projects)
+do $$ begin
+  create extension if not exists pgcrypto with schema extensions;
+exception when others then raise notice 'pgcrypto: %', sqlerrm;
 end $$;
 
-create or replace function public.staff_activate_member_login(p_email text, p_code text) returns void
-language plpgsql security definer set search_path = public as $$
-declare u record; e text := lower(trim(coalesce(p_email, '')));
+-- Secretary / Admin gives a member an email + password to sign in with. The login is made here, so no
+-- email is sent and no email or sign-up limit applies. Only the Admin can give a new password to a
+-- member who already has a login. Never for staff.
+drop function if exists public.staff_activate_member_login(text);
+drop function if exists public.staff_activate_member_login(text, text);
+drop function if exists public.staff_prepare_member_login(text);
+create or replace function public.set_member_login(p_email text, p_password text, p_name text, p_reason text, p_member_id text default null) returns text
+language plpgsql security definer set search_path = public, extensions as $$
+declare
+  e text := lower(trim(coalesce(p_email, ''))); pw text := coalesce(p_password, ''); why text := trim(coalesce(p_reason, ''));
+  u record; m record; lid uuid; uid uuid; done text; aid text := 'AUD-' || replace(gen_random_uuid()::text, '-', ''); hash text; mid text;
 begin
-  if not public.has_task('member_registration') then
-    raise exception 'Only the Secretary or Admin can create member logins.';
+  if not public.has_task('member_registration') then raise exception 'Only the Secretary or Admin can give members a login.'; end if;
+  if e !~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$' then raise exception 'Enter a valid email.'; end if;
+  if length(pw) < 10 or octet_length(pw) > 72 or pw !~ '[A-Za-z]' or pw !~ '[0-9]' then
+    raise exception 'Password: at least 10 characters, with letters and numbers.';
   end if;
-  select id, created_at, email_confirmed_at, raw_user_meta_data->>'staff_code' as code into u from auth.users where lower(email) = e;
-  if not found then raise exception 'No login was created for %.', e; end if;
-  if length(coalesce(p_code, '')) < 20 or u.code is distinct from p_code or u.created_at < now() - interval '15 minutes' then
-    raise exception '% already has a login. The member can use "Forgot password?" on the sign-in page.', e;
+  if length(why) < 3 then raise exception 'Give a reason.'; end if;
+  if exists (select 1 from public.staff where lower(trim(email)) = e) then raise exception '% is a staff email. Staff logins are made by the Admin in Supabase.', e; end if;
+  perform pg_advisory_xact_lock(hashtext('login:' || e));
+  select id, email_confirmed_at, last_sign_in_at into u from auth.users where lower(email) = e;
+  if found and exists (select 1 from public.profiles where id = u.id and role <> 'MEMBER') then
+    raise exception '% is a staff login.', e;
   end if;
-  if exists (select 1 from public.staff where lower(email) = e)
-     or exists (select 1 from public.profiles where id = u.id and role <> 'MEMBER') then
-    raise exception '% is a staff email. Staff logins are created by the Admin in Supabase.', e;
+  if found and exists (select 1 from public.member_applications where user_id = u.id and status = 'PENDING_APPROVAL') then
+    raise exception '% has applied on the website. Approve or reject the application first.', e;
   end if;
-  if u.email_confirmed_at is null then
-    update auth.users set email_confirmed_at = now() where id = u.id;   -- links the member record by email
+  if found and u.email_confirmed_at is null and u.last_sign_in_at is null then
+    delete from auth.users where id = u.id;   -- an unfinished sign-up that was never confirmed or used
+    select null::uuid as id, null::timestamptz as email_confirmed_at, null::timestamptz as last_sign_in_at into u;
   end if;
+  if p_member_id is not null then
+    select * into m from public.members where member_id = p_member_id for update;
+    if not found then raise exception 'Member not found.'; end if;
+    if lower(trim(coalesce(m.email, ''))) <> e then
+      if not public.is_admin() then raise exception 'Only the Admin can change a member''s email.'; end if;
+      if exists (select 1 from public.members x where trim(x.email) = e and x.id <> m.id) then raise exception 'Another member already has the email %.', e; end if;
+    end if;
+    select id into lid from public.profiles where member_id = p_member_id and role = 'MEMBER' order by seq limit 1;
+    -- the member already signs in with another email: that login moves to the new email
+    if lid is not null and u.id is distinct from lid then
+      if not public.is_admin() then raise exception 'This member already has a login. Ask the Admin, or use "Forgot password?".'; end if;
+      if u.id is not null then raise exception 'Someone else already signs in with %.', e; end if;
+      update auth.users set email = e where id = lid;
+      update auth.identities set identity_data = identity_data || jsonb_build_object('email', e) where user_id = lid and provider = 'email';
+      perform set_config('app.bypass_guard', 'on', true);
+      update public.profiles set email = e where id = lid;
+      perform set_config('app.bypass_guard', 'off', true);
+      select id, email_confirmed_at, last_sign_in_at into u from auth.users where id = lid;
+    end if;
+    if u.id is not null and exists (select 1 from public.profiles where id = u.id and member_id is not null and member_id <> p_member_id) then
+      raise exception 'That login belongs to another member.';
+    end if;
+  end if;
+  hash := crypt(pw, gen_salt('bf', 10));
+  if u.id is not null then
+    if not public.is_admin() then raise exception '% already has a login. Ask the Admin, or use "Forgot password?".', e; end if;
+    uid := u.id; done := 'New password set.';
+    update auth.users set encrypted_password = hash, email_confirmed_at = coalesce(email_confirmed_at, now()), updated_at = now() where id = uid;
+    if to_regclass('auth.sessions') is not null then delete from auth.sessions where user_id = uid; end if;   -- signed out everywhere
+  else
+    uid := gen_random_uuid(); done := 'Login created.';
+    insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+      created_at, updated_at, confirmation_token, recovery_token, email_change, email_change_token_new)
+    values ('00000000-0000-0000-0000-000000000000', uid, 'authenticated', 'authenticated', e, hash, now(),
+      '{"provider":"email","providers":["email"]}', jsonb_build_object('full_name', left(coalesce(p_name, ''), 120)), now(), now(), '', '', '', '');
+  end if;
+  if not exists (select 1 from auth.identities where user_id = uid and provider = 'email') then
+    insert into auth.identities (id, user_id, provider_id, provider, identity_data, created_at, updated_at, last_sign_in_at)
+    values (gen_random_uuid(), uid, uid::text, 'email', jsonb_build_object('sub', uid::text, 'email', e, 'email_verified', true), now(), now(), now());
+  end if;
+  if p_member_id is not null and lower(trim(coalesce(m.email, ''))) <> e then
+    perform set_config('app.bypass_guard', 'on', true);
+    update public.members set data = data || jsonb_build_object('email', e) where id = m.id;
+    perform set_config('app.bypass_guard', 'off', true);
+  end if;
+  perform public.link_member_by_email(uid);
+  select member_id into mid from public.profiles where id = uid;
+  insert into public.audit_log (id, data) values (aid, jsonb_build_object('id', aid, 'at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'action', 'setMemberLogin', 'entity', 'Member', 'entityId', coalesce(mid, e), 'summary', done || ' ' || e || coalesce(' (' || mid || ')', ''), 'reason', left(why, 300)));
+  return done;
 end $$;
 
 -- ════════════════════════════════════════════════════════════════════════════
@@ -1917,10 +1960,8 @@ revoke all on function public.approve_share_conversion(text) from public, anon;
 grant execute on function public.approve_share_conversion(text) to authenticated;
 revoke all on function public.member_totals(jsonb) from public, anon, authenticated;
 revoke all on function public.member_take(jsonb, numeric) from public, anon, authenticated;
-revoke all on function public.staff_prepare_member_login(text) from public, anon;
-grant execute on function public.staff_prepare_member_login(text) to authenticated;
-revoke all on function public.staff_activate_member_login(text, text) from public, anon;
-grant execute on function public.staff_activate_member_login(text, text) to authenticated;
+revoke all on function public.set_member_login(text, text, text, text, text) from public, anon;
+grant execute on function public.set_member_login(text, text, text, text, text) to authenticated;
 
 -- ════════════════════════════════════════════════════════════════════════════
 --  8. REALTIME — changes reach every open portal immediately (access rules still apply)
