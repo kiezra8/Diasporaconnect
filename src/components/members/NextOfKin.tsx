@@ -9,7 +9,7 @@ export const EMPTY_KIN: Kin = { name: '', relationship: '', phone: '', email: ''
 const RELATIONS = ['Husband', 'Wife', 'Mother', 'Father', 'Son', 'Daughter', 'Brother', 'Sister'];
 
 /** Passport shape (35 × 45 mm), cut from the middle. */
-export function passportPhoto(file: File): Promise<string> {
+export function passportPhoto(file: File, W = 350, H = 450): Promise<string> {
   return new Promise((res, rej) => {
     if (!file.type.startsWith('image/')) return rej(new Error('Choose a photo.'));
     const url = URL.createObjectURL(file);
@@ -17,7 +17,6 @@ export function passportPhoto(file: File): Promise<string> {
     img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('This photo cannot be opened.')); };
     img.onload = () => {
       URL.revokeObjectURL(url);
-      const W = 350, H = 450;
       const scale = Math.max(W / img.width, H / img.height);
       const c = document.createElement('canvas');
       c.width = W; c.height = H;
@@ -30,6 +29,31 @@ export function passportPhoto(file: File): Promise<string> {
     img.src = url;
   });
 }
+
+/** The member's own photo, small enough to keep with their record. */
+export const profilePhoto = (file: File) => passportPhoto(file, 210, 270);
+
+export function PhotoPicker({ value, onChange, label = 'Your photo' }: { value?: string; onChange: (photo: string) => void; label?: string }) {
+  const [error, setError] = useState('');
+  return (
+    <label className="cursor-pointer inline-block text-center">
+      {value ? <img src={value} alt="Your photo" className="w-[105px] h-[135px] object-cover rounded-xl border border-slate-200 dark:border-slate-700" />
+        : <div className="w-[105px] h-[135px] rounded-xl border border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-center text-slate-400"><UserRound className="w-8 h-8" /></div>}
+      <span className="block mt-1 text-xs font-bold text-emerald-600">{value ? 'Change photo' : label}</span>
+      <input type="file" accept="image/*" aria-label="Your photo" className="sr-only" onChange={async e => {
+        const f = e.target.files?.[0];
+        e.target.value = '';
+        if (!f) return;
+        setError('');
+        try { onChange(await profilePhoto(f)); } catch (err: any) { setError(err.message); }
+      }} />
+      {error && <span className="block text-xs text-rose-600">{error}</span>}
+    </label>
+  );
+}
+
+/** Staff, board and founding members give no next of kin when they are registered. */
+export const noKin = (category: string) => /staff|board|founding/i.test(category);
 
 export const kinProblem = (k: Kin, photoNeeded: boolean): string =>
   !k.name.trim() || !k.relationship.trim() || !k.phone.trim() ? 'Fill in the next of kin: name, relationship and phone.'

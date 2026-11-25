@@ -9,7 +9,7 @@ import ReasonHistory from '../../components/ReasonHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import AccountingWorkspace from '../../components/accounting/AccountingWorkspace';
 import MyTasksCard from '../../components/settings/MyTasksCard';
-import { SaccoFarmStore, CattleAnimal, MilkLogRecord, CowHealthRecord, FeedInventoryItem, buildTrialBalance, getMemberPhoto } from '../../services/saccoFarmStore';
+import { SaccoFarmStore, CattleAnimal, MilkLogRecord, CowHealthRecord, FeedInventoryItem, buildTrialBalance, photoOfEmail } from '../../services/saccoFarmStore';
 import {
   Briefcase,
   Users,
@@ -121,9 +121,9 @@ export default function BoardPortal() {
           {/* Signed-in Board member */}
           <div className={`p-3 rounded-2xl border space-y-2 ${isDark ? 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
             <div className="flex items-center gap-3">
-              {getMemberPhoto(session?.fullName || '') ? (
+              {photoOfEmail(session?.email) ? (
                 <img
-                  src={getMemberPhoto(session?.fullName || '')}
+                  src={photoOfEmail(session?.email)}
                   alt={session?.fullName || 'Board member'}
                   className="w-11 h-11 rounded-xl object-cover border border-emerald-500/40 shadow-md shrink-0"
                 />

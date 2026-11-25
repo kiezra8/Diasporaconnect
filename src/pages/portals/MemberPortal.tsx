@@ -5,7 +5,7 @@ import { applyTheme, getTheme } from '../../services/theme';
 import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
 import TwoStepCard from '../../components/settings/TwoStepCard';
 import ExchangeRates from '../../components/ExchangeRates';
-import NextOfKin from '../../components/members/NextOfKin';
+import NextOfKin, { PhotoPicker, profilePhoto } from '../../components/members/NextOfKin';
 import MemberHistory, { HistoryRow } from '../../components/members/MemberHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import Planning from '../Planning';
@@ -16,7 +16,7 @@ import {
   ShareConversionRequest,
   MemberPaymentRequest,
   MonthKey,
-  getMemberPhoto
+  holdReason
 } from '../../services/saccoFarmStore';
 import {
   LayoutDashboard,
@@ -218,20 +218,17 @@ export default function MemberPortal() {
 
   const chatUnread = useChatUnread(currentMember.memberId || '-');
 
-  const getRegisteredPhoto = () => {
-    try {
-      const regs = JSON.parse(localStorage.getItem('dc_member_registrations') || '[]');
-      const r = regs.find((a: any) =>
-        (a.email && currentMember.email && a.email.toLowerCase() === currentMember.email.toLowerCase()) ||
-        (a.fullName && currentMember.name && a.fullName.toLowerCase() === currentMember.name.toLowerCase()) ||
-        (a.memberId && currentMember.memberId && a.memberId === currentMember.memberId)
-      );
-      if (r?.photoUrl) return r.photoUrl;
-    } catch {}
-    return '';
+  const memberPhoto = currentMember.avatar || '';
+  // a member without a photo is asked for one when they sign in
+  const [photoLater, setPhotoLater] = useState(false);
+  const [firstPhoto, setFirstPhoto] = useState('');
+  const saveFirstPhoto = () => {
+    holdReason('Own photo');
+    SaccoFarmStore.updateMember(currentMember.id, { avatar: firstPhoto });
+    setEditPhotoUrl(firstPhoto);
+    window.dispatchEvent(new Event('dc_storage_update'));
+    reloadData();
   };
-
-  const memberPhoto = (session as any)?.photoUrl || getRegisteredPhoto() || currentMember.avatar || getMemberPhoto(currentMember.name);
 
   const notify = (msg: string) => {
     setShowNotification(msg);
@@ -258,16 +255,8 @@ export default function MemberPortal() {
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      notify('Photo file size should be under 5MB.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = reader.result as string;
-      setEditPhotoUrl(dataUrl);
-    };
-    reader.readAsDataURL(file);
+    e.target.value = '';
+    profilePhoto(file).then(setEditPhotoUrl, err => notify(err.message));
   };
 
   const handleSaveProfile = (e?: React.FormEvent) => {
@@ -1719,6 +1708,19 @@ export default function MemberPortal() {
         </main>
       </div>
 
+      {session?.role === 'MEMBER' && members.some(m => m.memberId === currentMember.memberId) && !memberPhoto && !photoLater && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 max-w-xs w-full text-center space-y-4 shadow-2xl">
+            <h3 className="font-extrabold text-slate-900 dark:text-white">Add your photo</h3>
+            <PhotoPicker value={firstPhoto} onChange={setFirstPhoto} label="Choose photo" />
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setPhotoLater(true)} className="flex-1 py-2.5 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold">Later</button>
+              <button type="button" disabled={!firstPhoto} onClick={saveFirstPhoto} className="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-extrabold disabled:opacity-50">Save</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* MODAL: EDIT PROFILE */}
       {showEditProfileModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
@@ -2280,12 +2282,10 @@ export default function MemberPortal() {
             <div className="grid grid-cols-2 gap-4 pt-4 border-t border-slate-200 dark:border-slate-800 text-center text-[11px]">
               <div>
                 <p className="font-mono text-slate-800 dark:text-slate-300 font-bold">CERT-DC-{currentMember.memberId.replace('DC-', '')}</p>
-                <p className="font-bold text-slate-900 dark:text-slate-200 mt-1">Mr. Nyanzi Edrine</p>
                 <span className="text-[10px] text-slate-600 dark:text-slate-400 font-bold">Board Chairperson</span>
               </div>
               <div>
                 <p className="font-mono text-slate-800 dark:text-slate-300 font-bold">REG-DATE: {currentMember.joinDate}</p>
-                <p className="font-bold text-slate-900 dark:text-slate-200 mt-1">Mrs. Miriam Halera</p>
                 <span className="text-[10px] text-slate-600 dark:text-slate-400 font-bold">SACCO Treasurer</span>
               </div>
             </div>

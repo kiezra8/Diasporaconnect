@@ -7,7 +7,7 @@ import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
 import ExchangeRates from '../../components/ExchangeRates';
 import OtherSelect from '../../components/OtherSelect';
 import MoneyEdit from '../../components/members/MoneyEdit';
-import NextOfKin, { EMPTY_KIN, KinFields, kinProblem } from '../../components/members/NextOfKin';
+import NextOfKin, { EMPTY_KIN, KinFields, kinProblem, noKin } from '../../components/members/NextOfKin';
 import { database as kinDb } from '../../services/database';
 import MemberHistory from '../../components/members/MemberHistory';
 import ReasonHistory from '../../components/ReasonHistory';
@@ -153,7 +153,7 @@ export default function SecretaryPortal() {
   const handleRegisterMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fullName || !phone || !email || registering) return;
-    const hasKin = !!(kin.name || kin.phone || kin.relationship || kin.photo);
+    const hasKin = !noKin(memberType) && !!(kin.name || kin.phone || kin.relationship || kin.photo);
     const kinError = hasKin ? kinProblem(kin, false) : '';
     if (kinError) { setRegisterError(kinError); return; }
     const reason = requireReason(`Register ${fullName}`);
@@ -243,7 +243,7 @@ export default function SecretaryPortal() {
                 {session?.fullName?.slice(0, 2).toUpperCase() || 'SC'}
               </div>
               <div className="min-w-0 flex-1">
-                <p className={`text-xs font-bold truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>{session?.fullName || 'Halera John Bahati'}</p>
+                <p className={`text-xs font-bold truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>{session?.fullName || 'Secretary'}</p>
                 <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono font-semibold">Secretary / Records</p>
                 <span className="inline-block px-1.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-bold">Operational Access</span>
               </div>
@@ -402,7 +402,7 @@ export default function SecretaryPortal() {
                       <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">Chapter / Branch</label>
                       <OtherSelect value={chapter} onChange={setChapter} options={['London Chapter', 'Toronto Chapter', 'Dubai Chapter', 'New York Chapter', 'Kampala Chapter']} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500" />
                     </div>
-                  <div className="space-y-2"><p className="font-bold text-slate-600 dark:text-slate-300">Next of kin</p><KinFields value={kin} onChange={setKin} /></div>
+                  {!noKin(memberType) && <div className="space-y-2"><p className="font-bold text-slate-600 dark:text-slate-300">Next of kin</p><KinFields value={kin} onChange={setKin} /></div>}
                   </div>
 
                   {registerError && (

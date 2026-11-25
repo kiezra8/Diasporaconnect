@@ -668,14 +668,12 @@ const DEFAULT_HEALTH: CattleHealthRecord[] = [];
 const DEFAULT_BREEDING: CattleBreedingRecord[] = [];
 
 const DEFAULT_FEEDS: FeedInventoryItem[] = [];
-export const getMemberPhoto = (name: string): string => {
-  const n = (name || '').toLowerCase();
-  if (n.includes('nyanzi') || n.includes('edrine')) return '/images/nyanzi_edrine.jpg';
-  if ((n.includes('miriam') || n.includes('halera')) && !n.includes('john') && !n.includes('bahati')) return '/images/miriam_halera.jpg';
-  if (n.includes('namulindwa') || n.includes('flavia') || n.includes('mary')) return '/images/namulindwa_mary_flavia.jpg';
-  if (n.includes('john') || n.includes('bahati')) return '/images/halera_john_bahati.jpg';
-  if (n.includes('ssanyu') || n.includes('phiona')) return '/images/ssanyu_phiona.jpg';
-  return '';
+/** Only a photo the person uploaded themselves counts. */
+const uploadedPhoto = (src?: string): string => /^data:image\//.test(src || '') ? src! : '';
+/** The photo kept in the member record with this email. */
+export const photoOfEmail = (email?: string): string => {
+  const e = (email || '').toLowerCase().trim();
+  return e ? SaccoFarmStore.getMembers().find(m => m.email.toLowerCase().trim() === e)?.avatar || '' : '';
 };
 
 // Strip big data URLs (KYC images) and cap size before writing audit details
@@ -730,7 +728,7 @@ export const SaccoFarmStore = {
   getMembers: (): SaccoMember[] => {
     const list = getStored<SaccoMember[]>(STORAGE_KEYS.MEMBERS, DEFAULT_MEMBERS);
     return list.map(m => {
-      const member: any = { ...m, name: m.name || '', email: m.email || '', phone: m.phone || '', category: m.category || '', memberId: m.memberId || m.id, avatar: m.avatar || getMemberPhoto(m.name || '') };
+      const member: any = { ...m, name: m.name || '', email: m.email || '', phone: m.phone || '', category: m.category || '', memberId: m.memberId || m.id, avatar: uploadedPhoto(m.avatar) };
       // a record missing a figure shows 0 instead of breaking the page
       [...MONTH_KEYS, 'total', 'adminFee', 'savings', 'shares', 'sharesValue', 'withdrawable'].forEach(k => { member[k] = Number(member[k]) || 0; });
       return member as SaccoMember;

@@ -5,8 +5,7 @@ import { supabase } from '../services/supabase';
 import PasswordInput from '../components/PasswordInput';
 import GoogleButton from '../components/GoogleButton';
 import OtherSelect from '../components/OtherSelect';
-import { EMPTY_KIN, KinFields, kinProblem } from '../components/members/NextOfKin';
-import { MEMBER_TYPES } from '../services/saccoFarmStore';
+import { EMPTY_KIN, KinFields, kinProblem, PhotoPicker } from '../components/members/NextOfKin';
 import { ArrowLeft, CheckCircle2, Mail, Clock } from 'lucide-react';
 
 // One step per page: /signup/details → password → verify → done
@@ -26,10 +25,12 @@ export default function SignUp() {
 
   // signed in but application not finished (sent here from the sign-in page)
   const [complete] = useState(() => location.state?.complete ? location.state : null);
-  const steps = complete ? STEPS.filter(s => s.slug !== 'password') : STEPS;
+  // staff, board and founding members give no next of kin; their role is given only by the Admin
+  const [team, setTeam] = useState(false);
+  const steps = STEPS.filter(s => !(complete && s.slug === 'password') && !(team && s.slug === 'kin'));
 
   const [f, setF] = useState({
-    firstName: '', lastName: '', email: complete?.email || '', phone: '', dob: '', gender: '', chapter: 'UK Diaspora Chapter', memberType: MEMBER_TYPES[1],
+    firstName: '', lastName: '', email: complete?.email || '', phone: '', dob: '', gender: '', chapter: 'UK Diaspora Chapter', photoUrl: '',
     password: '', confirm: '', kin: EMPTY_KIN,
   });
   const set = (k) => (e) => setF(p => ({ ...p, [k]: e?.target ? (e.target.type === 'checkbox' ? e.target.checked : e.target.value) : e }));
@@ -53,7 +54,7 @@ export default function SignUp() {
 
   const problem = (slug) => {
     if (slug === 'details') {
-      if (!f.firstName.trim() || !f.lastName.trim() || !f.email.trim() || !f.phone.trim() || !f.dob || !f.gender || !f.chapter.trim() || !f.memberType.trim()) return 'Fill in every field.';
+      if (!f.firstName.trim() || !f.lastName.trim() || !f.email.trim() || !f.phone.trim() || !f.dob || !f.gender || !f.chapter.trim()) return 'Fill in every field.';
       if (![f.firstName, f.lastName].every(n => /^\p{L}[\p{L}\p{M} .'’-]+$/u.test(n.trim()))) return 'Type your real names, as on your ID.';
       if (!/^\S+@\S+\.\S+$/.test(f.email.trim())) return 'Enter a valid email address.';
       if (!((Date.now() - new Date(f.dob).getTime()) / (365.25 * 86400000) >= 18)) return 'Members must be 18 or older.';
@@ -67,7 +68,7 @@ export default function SignUp() {
   };
 
   const application = () => ({
-    fullName: `${f.firstName} ${f.lastName}`.replace(/\s+/g, ' ').trim(), email: f.email.trim().toLowerCase(), phone: f.phone.trim(), dob: f.dob, gender: f.gender, chapter: f.chapter.trim(), memberType: f.memberType.trim(), nextOfKin: f.kin,
+    fullName: `${f.firstName} ${f.lastName}`.replace(/\s+/g, ' ').trim(), email: f.email.trim().toLowerCase(), phone: f.phone.trim(), dob: f.dob, gender: f.gender, chapter: f.chapter.trim(), photoUrl: f.photoUrl, ...(team ? { team: true } : { nextOfKin: f.kin }),
   });
 
   const next = async (e) => {
@@ -154,7 +155,7 @@ export default function SignUp() {
           <form onSubmit={next} className="flex-1 flex flex-col">
             <div className="pt-6 pb-6">
               <h1 className="text-3xl font-black tracking-tight">{current.title}</h1>
-              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{current.sub}</p>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{team && step === 'details' ? 'Staff, board and founding members.' : current.sub}</p>
               {complete && (
                 <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
                   <strong className="text-slate-700 dark:text-slate-200">{f.email}</strong> is not linked to a member.{' '}
@@ -166,16 +167,13 @@ export default function SignUp() {
             <div className="flex-1 space-y-4">
               {step === 'details' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="sm:col-span-2"><PhotoPicker value={f.photoUrl} onChange={set('photoUrl')} /></div>
                   {field('First name (as on your ID)', 'firstName', { autoComplete: 'off' })}
                   {field('Other names (as on your ID)', 'lastName', { autoComplete: 'off' })}
                   {field('Email', 'email', { type: 'email', autoComplete: 'email', disabled: !!complete })}
                   {field('Phone', 'phone', { type: 'tel', autoComplete: 'tel' })}
                   {field('Date of birth', 'dob', { type: 'date' })}
                   {select('Gender', 'gender', ['Select', 'Female', 'Male'])}
-                  <div>
-                    <label className={labelCls}>Member type</label>
-                    <OtherSelect value={f.memberType} onChange={set('memberType')} options={MEMBER_TYPES.filter(t => t !== 'Staff Member')} placeholder="Type your member type" className={inputCls} />
-                  </div>
                   <div>
                     <label className={labelCls}>Chapter</label>
                     <OtherSelect value={f.chapter} onChange={set('chapter')} options={['UK Diaspora Chapter', 'USA Diaspora Chapter', 'Europe Diaspora Chapter', 'Middle East Diaspora Chapter', 'Uganda (Home) Chapter']} placeholder="Type your chapter" className={inputCls} />
@@ -199,6 +197,12 @@ export default function SignUp() {
                 {busy ? 'Please wait…' : index === total - 1 ? 'Submit' : 'Continue'}
               </button>
               {index === 0 && !complete && <GoogleButton onError={setError} className="mt-3 py-3.5 rounded-2xl" />}
+              {index === 0 && (
+                <p className="text-center text-sm text-slate-500 mt-4">
+                  {team ? 'Joining as a member?' : 'Staff, board or founding member?'}{' '}
+                  <button type="button" onClick={() => { setTeam(!team); setError(''); }} className="font-bold text-emerald-600 dark:text-emerald-400">Register here</button>
+                </p>
+              )}
               {index === 0 && (
                 <p className="text-center text-sm text-slate-500 mt-4">
                   Have an account? <Link to="/signin" className="font-bold text-emerald-600 dark:text-emerald-400">Sign in</Link>

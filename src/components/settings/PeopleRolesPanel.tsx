@@ -14,6 +14,8 @@ function people(): Person[] {
   const byEmail = new Map<string, (typeof members)[number]>(members.filter(m => m.email).map(m => [m.email.toLowerCase().trim(), m] as [string, (typeof members)[number]]));
   const staff = SaccoFarmStore.getStaff();
   const staffEmails = new Set(staff.map(s => s.email.toLowerCase().trim()));
+  let applicants: any[] = [];
+  try { applicants = JSON.parse(localStorage.getItem('dc_member_registrations') || '[]'); } catch { /* none */ }
   return [
     ...staff.map(s => {
       const m = byEmail.get(s.email.toLowerCase().trim());
@@ -21,6 +23,10 @@ function people(): Person[] {
     }),
     ...members.filter(m => !m.email || !staffEmails.has(m.email.toLowerCase().trim())).map(m => (
       { key: `m-${m.id}`, name: m.name, email: m.email, phone: m.phone, memberId: m.memberId, memberRow: m.id, role: 'MEMBER', active: m.status !== 'SUSPENDED' }
+    )),
+    // registered, waiting for the Admin
+    ...applicants.filter(a => a.status === 'PENDING_APPROVAL' && a.email && !staffEmails.has(a.email.toLowerCase().trim()) && !byEmail.has(a.email.toLowerCase().trim())).map(a => (
+      { key: `a-${a.id}`, name: a.fullName || a.email, email: a.email, phone: a.phone || '', role: 'MEMBER', active: true }
     )),
   ];
 }

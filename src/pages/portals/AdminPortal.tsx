@@ -8,7 +8,7 @@ import OtherSelect from '../../components/OtherSelect';
 import GiveLogin, { PasswordField, LoginReady } from '../../components/members/MemberLogin';
 import { database } from '../../services/database';
 import MoneyEdit from '../../components/members/MoneyEdit';
-import NextOfKin, { EMPTY_KIN, KinFields, kinProblem } from '../../components/members/NextOfKin';
+import NextOfKin, { EMPTY_KIN, KinFields, kinProblem, noKin } from '../../components/members/NextOfKin';
 import EntryDelete from '../../components/accounting/EntryDelete';
 import AdvisorChat from '../../components/ai/AdvisorChat';
 import { database as kinDb } from '../../services/database';
@@ -33,7 +33,6 @@ import {
   classifyIncome,
   toLedgerLines,
   buildTrialBalance,
-  getMemberPhoto,
 } from '../../services/saccoFarmStore';
 import AccountingWorkspace from '../../components/accounting/AccountingWorkspace';
 import PaymentRequestQueue from '../../components/approvals/PaymentRequestQueue';
@@ -606,7 +605,7 @@ export default function AdminPortal() {
     e.preventDefault();
     checkPermission(['ADMIN', 'SECRETARY'], 'Registering a new cooperative member', async () => {
       if (!newMemberName || !newMemberPhone || newMemberBusy) return;
-      const hasKin = !!(newMemberKin.name || newMemberKin.phone || newMemberKin.relationship || newMemberKin.photo);
+      const hasKin = !noKin(newMemberCategory) && !!(newMemberKin.name || newMemberKin.phone || newMemberKin.relationship || newMemberKin.photo);
       const kinError = hasKin ? kinProblem(newMemberKin, false) : '';
       if (kinError) { setNewMemberError(kinError); return; }
       const reason = requireReason(`Register ${newMemberName}`);
@@ -1877,7 +1876,7 @@ export default function AdminPortal() {
                 <h4 className="text-sm font-extrabold text-slate-900 dark:text-white mb-4">Register New Member</h4>
                 <form onSubmit={handleAddMember} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                   {[
-                    { label: 'Full Name *', value: newMemberName, setter: setNewMemberName, placeholder: 'e.g. John Mukasa', required: true },
+                    { label: 'Full Name *', value: newMemberName, setter: setNewMemberName, placeholder: 'Full name', required: true },
                     { label: 'Phone Number *', value: newMemberPhone, setter: setNewMemberPhone, placeholder: '+256 772 000 000', required: true },
                     { label: 'Email Address *', value: newMemberEmail, setter: setNewMemberEmail, placeholder: 'email@domain.com', required: true },
                     { label: 'NIN / Passport', value: newMemberNin, setter: setNewMemberNin, placeholder: 'CM840291...', required: false },
@@ -1901,7 +1900,7 @@ export default function AdminPortal() {
                     <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Sign-in Password *</label>
                     <PasswordField value={newMemberPassword} onChange={setNewMemberPassword} required />
                   </div>
-                  <div className="sm:col-span-2 lg:col-span-3 space-y-2"><p className="text-xs font-bold text-slate-600 dark:text-slate-300">Next of kin</p><KinFields value={newMemberKin} onChange={setNewMemberKin} /></div>
+                  {!noKin(newMemberCategory) && <div className="sm:col-span-2 lg:col-span-3 space-y-2"><p className="text-xs font-bold text-slate-600 dark:text-slate-300">Next of kin</p><KinFields value={newMemberKin} onChange={setNewMemberKin} /></div>}
                   {newMemberError && <p className="sm:col-span-2 lg:col-span-3 text-xs font-semibold text-rose-600">{newMemberError}</p>}
                   <div className="sm:col-span-2 lg:col-span-3 flex justify-end">
                     <button type="submit" disabled={newMemberBusy} className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-extrabold text-xs shadow-lg transition">{newMemberBusy ? 'CREATING LOGIN…' : 'REGISTER MEMBER'}</button>
@@ -1926,9 +1925,9 @@ export default function AdminPortal() {
                         <tr key={m.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30"><td className="py-3 px-4 text-slate-400 dark:text-slate-500 font-mono text-[11px]">{__n + 1}</td>
                           <td className="py-3 px-4">
                             <div className="flex items-center gap-2">
-                              {m.avatar || getMemberPhoto(m.name) ? (
+                              {m.avatar ? (
                                 <div className="w-7 h-7 rounded-lg overflow-hidden shrink-0 border border-emerald-500/40 bg-slate-900">
-                                  <img src={m.avatar || getMemberPhoto(m.name)} alt={m.name} className="w-full h-full object-cover object-top" />
+                                  <img src={m.avatar} alt={m.name} className="w-full h-full object-cover object-top" />
                                 </div>
                               ) : (
                                 <div className="w-7 h-7 rounded-lg bg-emerald-600/20 text-emerald-700 dark:text-emerald-400 font-bold text-xs flex items-center justify-center shrink-0">
@@ -3118,7 +3117,8 @@ export default function AdminPortal() {
                                 </p>
                               )}
 
-                              {app.status === 'PENDING_APPROVAL' && <NextOfKin owner={app.id} onNotify={notify} />}
+                              {(app as any).team && <p className="text-xs font-bold text-blue-600 dark:text-blue-400">Staff, board or founding member</p>}
+                              {app.status === 'PENDING_APPROVAL' && !(app as any).team && <NextOfKin owner={app.id} onNotify={notify} />}
                               {/* Dual status badges */}
                               <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
                                 <div className="flex items-center gap-1.5">
@@ -3242,7 +3242,7 @@ export default function AdminPortal() {
                                 Accountant Status:{' '}
                                 {req.accountantApproved ? (
                                   <span className="text-emerald-700 dark:text-emerald-400 font-bold">
-                                    Verified ({req.accountantApprovedBy || 'Mrs. Miriam Halera'})
+                                    Verified ({req.accountantApprovedBy || 'Accountant'})
                                   </span>
                                 ) : (
                                   <span className="text-amber-500 font-bold">Awaiting Accountant Verification</span>
@@ -4077,7 +4077,7 @@ export default function AdminPortal() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
                     <div>
                       <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">Full Name</label>
-                      <input type="text" value={editMemberForm.name} onChange={e => setEditMemberForm(prev => ({ ...prev, name: e.target.value }))} placeholder="e.g. John Mukasa" className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-slate-900 dark:text-white focus:outline-none focus:border-blue-500" />
+                      <input type="text" value={editMemberForm.name} onChange={e => setEditMemberForm(prev => ({ ...prev, name: e.target.value }))} placeholder="Full name" className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-slate-900 dark:text-white focus:outline-none focus:border-blue-500" />
                     </div>
                     <div>
                       <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">Phone</label>

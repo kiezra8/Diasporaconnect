@@ -1757,7 +1757,7 @@ begin
   select role, coalesce(active, true) as active, name into s from public.staff where trim(email) = e order by seq limit 1;
   if found and s.role in ('ADMIN','ACCOUNTANT','SECRETARY','BOARD_MEMBER','FARM_WORKER') then
     perform set_config('app.bypass_guard', 'on', true);
-    update public.profiles set role = s.role::public.app_role, active = s.active, full_name = coalesce(nullif(full_name, ''), s.name) where id = p_user;
+    update public.profiles set role = s.role::public.app_role, active = s.active, full_name = coalesce(nullif(s.name, ''), full_name) where id = p_user;
     perform set_config('app.bypass_guard', 'off', true);
   end if;
 end $$;
@@ -1790,6 +1790,19 @@ select u.id, lower(u.email), regexp_replace(coalesce(u.raw_user_meta_data->>'ful
   from auth.users u
  where u.email is not null and not exists (select 1 from public.profiles p where p.id = u.id)
 on conflict do nothing;
+
+-- A name that came from a Google account is replaced by the SACCO's own record of the person
+do $$ begin
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.profiles p set full_name = coalesce(
+      (select nullif(s.name, '') from public.staff s where trim(s.email) = p.email and s.name is distinct from p.full_name order by s.seq limit 1),
+      (select nullif(m.name, '') from public.members m where m.member_id = p.member_id limit 1),
+      (select nullif(a.full_name, '') from public.member_applications a where a.user_id = p.id order by a.seq desc limit 1), '')
+    from auth.users u
+   where u.id = p.id and coalesce(p.full_name, '') <> '' and coalesce(to_jsonb(u)->'raw_app_meta_data'->'providers', '[]'::jsonb) ? 'google'
+     and p.full_name in (u.raw_user_meta_data->>'full_name', u.raw_user_meta_data->>'name');
+  perform set_config('app.bypass_guard', 'off', true);
+end $$;
 
 create or replace function public.handle_user_confirmed() returns trigger
 language plpgsql security definer set search_path = public as $$
@@ -1924,6 +1937,10 @@ begin
    where coalesce(trim(app->>f), '') = '';
   if missing is not null then raise exception 'Missing personal details: %', missing; end if;
 
+  -- nobody chooses their own member type or role, and the photo must be a small picture
+  app := app - 'memberType' - 'role';
+  if coalesce(app->>'photoUrl', '') !~ '^data:image/jpeg;base64,[A-Za-z0-9+/]+=*$' or length(app->>'photoUrl') > 150000 then app := app - 'photoUrl'; end if;
+
   app_id := 'REG-' || lpad(nextval('public.member_application_no')::text, 4, '0');
   perform set_config('app.bypass_guard', 'on', true);
   insert into public.member_applications (id, user_id, data)
@@ -2023,7 +2040,8 @@ begin
     if exists (select 1 from public.profiles x where x.member_id = m.member_id and x.id <> p_user and x.role = 'MEMBER') then return null; end if;
     no := m.member_id;
     perform set_config('app.bypass_guard', 'on', true);
-    update public.members set data = data || '{"loginAllowed": true}'::jsonb where id = m.id;
+    update public.members set data = data || '{"loginAllowed": true}'::jsonb
+      || case when coalesce(data->>'avatar', '') not like 'data:image/%' and coalesce(a.data->>'photoUrl', '') <> '' then jsonb_build_object('avatar', a.data->>'photoUrl') else '{}'::jsonb end where id = m.id;
   else
     -- the Admin deleted this member on purpose: not brought back
     if exists (select 1 from public.retired_member_nos where member_id = a.member_id) then return null; end if;
@@ -2034,7 +2052,7 @@ begin
     perform set_config('app.bypass_guard', 'on', true);
     insert into public.members (id, data) values (no, public.member_totals(jsonb_strip_nulls(jsonb_build_object(
       'id', no, 'memberId', no, 'name', coalesce(nullif(a.full_name, ''), p.email), 'phone', coalesce(a.data->>'phone', ''), 'email', lower(trim(p.email)),
-      'category', coalesce(nullif(a.data->>'memberType', ''), 'Diaspora (' || nullif(a.data->>'chapter', '') || ')', 'Ordinary Member'),
+      'category', coalesce(nullif(a.data->>'memberType', ''), nullif(a.data->>'chapter', ''), 'Ordinary Member'),
       'nin', '', 'joinDate', to_char(now() at time zone 'Africa/Kampala', 'YYYY-MM-DD'), 'status', 'ACTIVE', 'avatar', nullif(a.data->>'photoUrl', ''),
       'shares', 0, 'adminFee', 50000, 'loginAllowed', true,
       'jan', 0, 'feb', 0, 'mar', 0, 'apr', 0, 'may', 0, 'jun', 0, 'jul', 0, 'aug', 0, 'sep', 0, 'oct', 0, 'nov', 0, 'dec', 0))));

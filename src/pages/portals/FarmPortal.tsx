@@ -231,7 +231,7 @@ export default function FarmPortal() {
   const [milkFat, setMilkFat] = useState('3.8');
   const [milkDate, setMilkDate] = useState(new Date().toISOString().split('T')[0]);
   const [offtakerPrice, setOfftakerPrice] = useState('1650');
-  const [recorderName, setRecorderName] = useState(session?.fullName || 'Joseph Mugisha');
+  const [recorderName, setRecorderName] = useState(session?.fullName || '');
 
   // ── Date and Search Filters for Milk Records ───────────────────────────────
   const [milkDateFilterMode, setMilkDateFilterMode] = useState<DateFilterMode>('all');
@@ -751,17 +751,14 @@ export default function FarmPortal() {
         <div class="sign-section">
           <div class="sign-box">
             <div class="sign-line"></div>
-            <strong>Joseph Mugisha</strong><br/>
             <span>Luwero Farm Operations Manager</span>
           </div>
           <div class="sign-box">
             <div class="sign-line"></div>
-            <strong>Mrs. Miriam Halera</strong><br/>
             <span>Chief Accountant &middot; SACCO</span>
           </div>
           <div class="sign-box">
             <div class="sign-line"></div>
-            <strong>Mr. Nyanzi Edrine</strong><br/>
             <span>Board Chairperson &middot; Governance</span>
           </div>
         </div>

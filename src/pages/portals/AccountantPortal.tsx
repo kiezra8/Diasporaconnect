@@ -8,7 +8,7 @@ import ExchangeRates from '../../components/ExchangeRates';
 import MemberHistory from '../../components/members/MemberHistory';
 import ReasonHistory from '../../components/ReasonHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
-import { requireReason, SaccoFarmStore,
+import { requireReason, SaccoFarmStore, photoOfEmail,
   SaccoMember,
   SaccoLoan,
   PettyCashTransaction,
@@ -275,13 +275,15 @@ export default function AccountantPortal() {
           {/* Profile */}
           <div className={`p-3 rounded-2xl border space-y-2 ${isDark ? 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
             <div className="flex items-center gap-3">
-              <img
-                src="/images/miriam_halera.jpg"
-                alt="Mrs. Miriam Halera"
-                className="w-11 h-11 rounded-xl object-cover border border-emerald-500/40 shadow-md shrink-0"
-              />
+              {photoOfEmail(session?.email) ? (
+                <img src={photoOfEmail(session?.email)} alt={session?.fullName || 'Accountant'} className="w-11 h-11 rounded-xl object-cover border border-emerald-500/40 shadow-md shrink-0" />
+              ) : (
+                <div className="w-11 h-11 rounded-xl bg-emerald-600/20 text-emerald-600 dark:text-emerald-400 font-bold text-sm flex items-center justify-center border border-emerald-500/40 shrink-0">
+                  {(session?.fullName || 'AC').slice(0, 2).toUpperCase()}
+                </div>
+              )}
               <div className="min-w-0 flex-1">
-                <p className={`text-xs font-bold truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>Mrs. Miriam Halera</p>
+                <p className={`text-xs font-bold truncate ${isDark ? 'text-white' : 'text-slate-900'}`}>{session?.fullName || 'Accountant'}</p>
                 <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono font-semibold">Chief Accountant</p>
                 <span className="inline-block px-1.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-bold">
                   General Ledger Auth
@@ -761,12 +763,12 @@ export default function AccountantPortal() {
 
           {/* -- TAB: INCOME & EXPENSES ----------------------------------- */}
           {activeTab === 'expenses' && (
-            <AccountingWorkspace sections={['summary', 'income', 'expenses']} actorName={`${session?.fullName || 'Mrs. Miriam Halera'} (Accountant)`} onNotify={notify} />
+            <AccountingWorkspace sections={['summary', 'income', 'expenses']} actorName={`${session?.fullName || 'Accountant'} (Accountant)`} onNotify={notify} />
           )}
 
           {/* -- TAB: DOUBLE-ENTRY JOURNAL -------------------------------- */}
           {activeTab === 'journal' && (
-            <AccountingWorkspace sections={['journal', 'ledger']} actorName={`${session?.fullName || 'Mrs. Miriam Halera'} (Accountant)`} onNotify={notify} />
+            <AccountingWorkspace sections={['journal', 'ledger']} actorName={`${session?.fullName || 'Accountant'} (Accountant)`} onNotify={notify} />
           )}
 
           {/* -- TAB: FINANCIAL REPORTS ----------------------------------- */}
@@ -805,7 +807,7 @@ export default function AccountantPortal() {
                   format="ugx"
                 />
               </div>
-              <AccountingWorkspace sections={['summary', 'income', 'report']} actorName={`${session?.fullName || 'Mrs. Miriam Halera'} (Accountant)`} canPost={false} onNotify={notify} />
+              <AccountingWorkspace sections={['summary', 'income', 'report']} actorName={`${session?.fullName || 'Accountant'} (Accountant)`} canPost={false} onNotify={notify} />
             </div>
           )}
 
@@ -910,7 +912,7 @@ export default function AccountantPortal() {
                 </div>
               </div>
 
-              <PaymentRequestQueue role="ACCOUNTANT" actorName={`${session?.fullName || 'Mrs. Miriam Halera'} (Accountant)`} onNotify={notify} />
+              <PaymentRequestQueue role="ACCOUNTANT" actorName={`${session?.fullName || 'Accountant'} (Accountant)`} onNotify={notify} />
             </div>
           )}
 
