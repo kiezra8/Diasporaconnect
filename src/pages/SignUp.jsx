@@ -5,12 +5,14 @@ import { supabase } from '../services/supabase';
 import PasswordInput from '../components/PasswordInput';
 import GoogleButton from '../components/GoogleButton';
 import OtherSelect from '../components/OtherSelect';
+import { EMPTY_KIN, KinFields, kinProblem } from '../components/members/NextOfKin';
 import { MEMBER_TYPES } from '../services/saccoFarmStore';
 import { ArrowLeft, CheckCircle2, Mail, Clock } from 'lucide-react';
 
 // One step per page: /signup/details → password → verify → done
 const STEPS = [
   { slug: 'details',  title: 'About you',         sub: 'Your basic details.' },
+  { slug: 'kin',      title: 'Next of kin',       sub: 'Who we contact for you.' },
   { slug: 'password', title: 'Create a password', sub: 'At least 10 characters, with letters and numbers.' },
 ];
 
@@ -28,7 +30,7 @@ export default function SignUp() {
 
   const [f, setF] = useState({
     firstName: '', lastName: '', email: complete?.email || '', phone: '', dob: '', gender: '', chapter: 'UK Diaspora Chapter', memberType: MEMBER_TYPES[1],
-    password: '', confirm: '',
+    password: '', confirm: '', kin: EMPTY_KIN,
   });
   const set = (k) => (e) => setF(p => ({ ...p, [k]: e?.target ? (e.target.type === 'checkbox' ? e.target.checked : e.target.value) : e }));
   const [code, setCode] = useState('');
@@ -56,6 +58,7 @@ export default function SignUp() {
       if (!/^\S+@\S+\.\S+$/.test(f.email.trim())) return 'Enter a valid email address.';
       if (!((Date.now() - new Date(f.dob).getTime()) / (365.25 * 86400000) >= 18)) return 'Members must be 18 or older.';
     }
+    if (slug === 'kin') return kinProblem(f.kin, true);
     if (slug === 'password') {
       if (f.password.length < 10 || !/[A-Za-z]/.test(f.password) || !/[0-9]/.test(f.password)) return 'Use at least 10 characters, with letters and numbers.';
       if (f.password !== f.confirm) return 'The passwords do not match.';
@@ -64,7 +67,7 @@ export default function SignUp() {
   };
 
   const application = () => ({
-    fullName: `${f.firstName} ${f.lastName}`.replace(/\s+/g, ' ').trim(), email: f.email.trim().toLowerCase(), phone: f.phone.trim(), dob: f.dob, gender: f.gender, chapter: f.chapter.trim(), memberType: f.memberType.trim(),
+    fullName: `${f.firstName} ${f.lastName}`.replace(/\s+/g, ' ').trim(), email: f.email.trim().toLowerCase(), phone: f.phone.trim(), dob: f.dob, gender: f.gender, chapter: f.chapter.trim(), memberType: f.memberType.trim(), nextOfKin: f.kin,
   });
 
   const next = async (e) => {
@@ -179,6 +182,8 @@ export default function SignUp() {
                   </div>
                 </div>
               )}
+
+              {step === 'kin' && <KinFields value={f.kin} onChange={set('kin')} required className={inputCls} />}
 
               {step === 'password' && (
                 <div className="grid grid-cols-1 gap-4">

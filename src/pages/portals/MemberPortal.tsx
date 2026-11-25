@@ -5,6 +5,7 @@ import { applyTheme, getTheme } from '../../services/theme';
 import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
 import TwoStepCard from '../../components/settings/TwoStepCard';
 import ExchangeRates from '../../components/ExchangeRates';
+import NextOfKin from '../../components/members/NextOfKin';
 import MemberHistory, { HistoryRow } from '../../components/members/MemberHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import Planning from '../Planning';
@@ -1615,6 +1616,7 @@ export default function MemberPortal() {
 
           {/* TAB: SETTINGS */}
           {activeTab === 'settings' && <TwoStepCard />}
+          {activeTab === 'settings' && session?.role === 'MEMBER' && <div className="max-w-2xl my-6"><NextOfKin owner={currentMember.memberId} onNotify={notify} /></div>}
           {activeTab === 'settings' && (
             <div className="bg-white dark:bg-slate-900 border-2 border-emerald-500/40 dark:border-emerald-600/40 rounded-3xl p-6 shadow-sm space-y-6 max-w-2xl">
               <div>

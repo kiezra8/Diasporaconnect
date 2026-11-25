@@ -8,6 +8,10 @@ import OtherSelect from '../../components/OtherSelect';
 import GiveLogin, { PasswordField, LoginReady } from '../../components/members/MemberLogin';
 import { database } from '../../services/database';
 import MoneyEdit from '../../components/members/MoneyEdit';
+import NextOfKin, { EMPTY_KIN, KinFields, kinProblem } from '../../components/members/NextOfKin';
+import EntryDelete from '../../components/accounting/EntryDelete';
+import AdvisorChat from '../../components/ai/AdvisorChat';
+import { database as kinDb } from '../../services/database';
 import MemberHistory from '../../components/members/MemberHistory';
 import ReasonHistory from '../../components/ReasonHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
@@ -210,6 +214,7 @@ export default function AdminPortal() {
   const [newMemberPhone, setNewMemberPhone] = useState('');
   const [newMemberEmail, setNewMemberEmail] = useState('');
   const [newMemberNin, setNewMemberNin] = useState('');
+  const [newMemberKin, setNewMemberKin] = useState(EMPTY_KIN);
   const [newMemberCategory, setNewMemberCategory] = useState('Diaspora (United Kingdom)');
 
   // -- Global Navigation Search State -----------------------------------------
@@ -485,9 +490,12 @@ export default function AdminPortal() {
       else if (tab === 'settings') setActiveTab('settings');
     };
     window.addEventListener('dc_storage_update', reloadData);
+    const openPage = (e: any) => setActiveTab(e.detail);
+    window.addEventListener('dc_admin_open', openPage);
     window.addEventListener('dc_portal_tab_switch', handlePortalTabSwitch);
     return () => {
       window.removeEventListener('dc_storage_update', reloadData);
+      window.removeEventListener('dc_admin_open', openPage);
       window.removeEventListener('dc_portal_tab_switch', handlePortalTabSwitch);
     };
   }, [session, navigate]);
@@ -598,6 +606,9 @@ export default function AdminPortal() {
     e.preventDefault();
     checkPermission(['ADMIN', 'SECRETARY'], 'Registering a new cooperative member', async () => {
       if (!newMemberName || !newMemberPhone || newMemberBusy) return;
+      const hasKin = !!(newMemberKin.name || newMemberKin.phone || newMemberKin.relationship || newMemberKin.photo);
+      const kinError = hasKin ? kinProblem(newMemberKin, false) : '';
+      if (kinError) { setNewMemberError(kinError); return; }
       const reason = requireReason(`Register ${newMemberName}`);
       setNewMemberError('');
       setNewMemberBusy(true);
@@ -613,7 +624,7 @@ export default function AdminPortal() {
       }
       setNewMemberBusy(false);
       holdReason(reason);
-      SaccoFarmStore.addMember({
+      const added = SaccoFarmStore.addMember({
         memberId,
         name: newMemberName, phone: newMemberPhone,
         email: newMemberEmail, nin: newMemberNin,
@@ -625,6 +636,7 @@ export default function AdminPortal() {
         adminFee: 50000, shares: 0,
       });
       if (navigator.onLine !== false) setNewMemberLogin({ name: newMemberName, email: newMemberEmail.toLowerCase().trim(), password: newMemberPassword });
+      if (hasKin) kinDb.saveNextOfKin(added.memberId, newMemberKin, reason).then(r => { if (!r.success) notify(r.msg); else setNewMemberKin(EMPTY_KIN); });
       setNewMemberPassword('');
       notify(`New member ${newMemberName} registered successfully!`);
       setNewMemberName(''); setNewMemberPhone(''); setNewMemberEmail(''); setNewMemberNin('');
@@ -1825,7 +1837,7 @@ export default function AdminPortal() {
                             })()}
                           </td>
                           <td className="py-2 pr-4 font-mono font-bold text-slate-900 dark:text-white">UGX {t.amount.toLocaleString()}</td>
-                          <td className="py-2 text-slate-500 font-mono">{t.reference}</td>
+                          <td className="py-2 text-slate-500 font-mono">{t.reference} <EntryDelete t={t} onNotify={notify} /></td>
                         </tr>
                       ))}
                     </tbody>
@@ -1889,6 +1901,7 @@ export default function AdminPortal() {
                     <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Sign-in Password *</label>
                     <PasswordField value={newMemberPassword} onChange={setNewMemberPassword} required />
                   </div>
+                  <div className="sm:col-span-2 lg:col-span-3 space-y-2"><p className="text-xs font-bold text-slate-600 dark:text-slate-300">Next of kin</p><KinFields value={newMemberKin} onChange={setNewMemberKin} /></div>
                   {newMemberError && <p className="sm:col-span-2 lg:col-span-3 text-xs font-semibold text-rose-600">{newMemberError}</p>}
                   <div className="sm:col-span-2 lg:col-span-3 flex justify-end">
                     <button type="submit" disabled={newMemberBusy} className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-extrabold text-xs shadow-lg transition">{newMemberBusy ? 'CREATING LOGIN…' : 'REGISTER MEMBER'}</button>
@@ -3105,6 +3118,7 @@ export default function AdminPortal() {
                                 </p>
                               )}
 
+                              {app.status === 'PENDING_APPROVAL' && <NextOfKin owner={app.id} onNotify={notify} />}
                               {/* Dual status badges */}
                               <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
                                 <div className="flex items-center gap-1.5">
@@ -3338,7 +3352,7 @@ export default function AdminPortal() {
 
           {/* ── AI ADVISOR ──────────────────────────────────────────────── */}
           {activeTab === 'ai' && (
-            activeRole === 'ADMIN' || activeRole === 'BOARD_MEMBER' ? <SaccoAIAdvisor /> : (
+            activeRole === 'ADMIN' || activeRole === 'BOARD_MEMBER' ? <div className="space-y-6">{activeRole === 'ADMIN' && <AdvisorChat />}<SaccoAIAdvisor /></div> : (
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-10 text-center">
                 <p className="text-slate-900 dark:text-white font-extrabold text-sm">The AI Advisor is available to the Administrator.</p>
               </div>
@@ -3959,6 +3973,7 @@ export default function AdminPortal() {
 
               <MemberHistory key={`history-${selectedMember.memberId}`} memberId={selectedMember.memberId} onNotify={notify} />
 
+              <NextOfKin key={`kin-${selectedMember.memberId}`} owner={selectedMember.memberId} onNotify={notify} />
               <MoneyEdit key={`money-${selectedMember.memberId}`} member={selectedMember} onNotify={notify} />
               <ReasonHistory key={selectedMember.memberId} memberId={selectedMember.memberId} ids={[selectedMember.id]} />
 

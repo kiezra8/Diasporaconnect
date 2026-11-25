@@ -82,6 +82,7 @@ export interface MembershipApplication {
   chapter: string;
   photoUrl?: string;
   memberType?: string;
+  nextOfKin?: { name: string; relationship: string; phone: string; email?: string; address?: string; photo?: string };
   kyc?: {
     idType: string; idNumber: string; dateOfBirth: string; nationality: string; countryOfResidence: string;
     address: string; occupation: string; sourceOfFunds: string;

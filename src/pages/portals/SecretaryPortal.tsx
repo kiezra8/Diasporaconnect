@@ -7,6 +7,8 @@ import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
 import ExchangeRates from '../../components/ExchangeRates';
 import OtherSelect from '../../components/OtherSelect';
 import MoneyEdit from '../../components/members/MoneyEdit';
+import NextOfKin, { EMPTY_KIN, KinFields, kinProblem } from '../../components/members/NextOfKin';
+import { database as kinDb } from '../../services/database';
 import MemberHistory from '../../components/members/MemberHistory';
 import ReasonHistory from '../../components/ReasonHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
@@ -97,7 +99,7 @@ export default function SecretaryPortal() {
   const [chapter, setChapter] = useState('London Chapter');
   const [ninOrPassport, setNinOrPassport] = useState('');
   const [occupation, setOccupation] = useState('');
-  const [nextOfKin, setNextOfKin] = useState('');
+  const [kin, setKin] = useState(EMPTY_KIN);
   const [registering, setRegistering] = useState(false);
   const [registerError, setRegisterError] = useState('');
 
@@ -151,6 +153,9 @@ export default function SecretaryPortal() {
   const handleRegisterMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fullName || !phone || !email || registering) return;
+    const hasKin = !!(kin.name || kin.phone || kin.relationship || kin.photo);
+    const kinError = hasKin ? kinProblem(kin, false) : '';
+    if (kinError) { setRegisterError(kinError); return; }
     const reason = requireReason(`Register ${fullName}`);
     setRegisterError('');
     setRegistering(true);
@@ -165,7 +170,7 @@ export default function SecretaryPortal() {
     setRegistering(false);
 
     holdReason(reason);
-    SaccoFarmStore.addMember({
+    const added = SaccoFarmStore.addMember({
       memberId,
       name: fullName,
       phone,
@@ -180,7 +185,8 @@ export default function SecretaryPortal() {
     });
 
     notify(`${fullName} registered. The Admin authorizes their login.`);
-    setFullName(''); setEmail(''); setPhone(''); setNinOrPassport(''); setOccupation(''); setNextOfKin('');
+    setFullName(''); setEmail(''); setPhone(''); setNinOrPassport(''); setOccupation('');
+    if (hasKin) kinDb.saveNextOfKin(added.memberId, kin, reason).then(r => { if (!r.success) notify(r.msg); else setKin(EMPTY_KIN); });
     reloadData();
   };
 
@@ -371,7 +377,6 @@ export default function SecretaryPortal() {
                       { label: 'Email Address *', value: email, setter: setEmail, placeholder: 'member@example.com', required: true, type: 'email' },
                       { label: 'NIN / Passport Number', value: ninOrPassport, setter: setNinOrPassport, placeholder: 'CM840291...', required: false, type: 'text' },
                       { label: 'Occupation / Profession', value: occupation, setter: setOccupation, placeholder: 'e.g. Registered Nurse', required: false, type: 'text' },
-                      { label: 'Next of Kin (Name & Phone)', value: nextOfKin, setter: setNextOfKin, placeholder: 'e.g. Sarah Mukasa +256...', required: false, type: 'text' },
                     ].map((f, i) => (
                       <div key={i}>
                         <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">{f.label}</label>
@@ -397,6 +402,7 @@ export default function SecretaryPortal() {
                       <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">Chapter / Branch</label>
                       <OtherSelect value={chapter} onChange={setChapter} options={['London Chapter', 'Toronto Chapter', 'Dubai Chapter', 'New York Chapter', 'Kampala Chapter']} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3.5 py-2.5 text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500" />
                     </div>
+                  <div className="space-y-2"><p className="font-bold text-slate-600 dark:text-slate-300">Next of kin</p><KinFields value={kin} onChange={setKin} /></div>
                   </div>
 
                   {registerError && (
@@ -661,6 +667,7 @@ export default function SecretaryPortal() {
               </div>
             </div>
 
+            <NextOfKin key={`kin-${selectedMember.memberId}`} owner={selectedMember.memberId} onNotify={notify} />
             <MoneyEdit key={`money-${selectedMember.memberId}`} member={selectedMember} onNotify={notify} />
             <div className="max-h-80 overflow-y-auto"><MemberHistory key={`history-${selectedMember.memberId}`} memberId={selectedMember.memberId} /></div>
             <ReasonHistory key={selectedMember.memberId} memberId={selectedMember.memberId} ids={[selectedMember.id]} />

@@ -10,6 +10,7 @@ import {
   MONTH_KEYS,
   MonthKey,
 } from '../../services/saccoFarmStore';
+import EntryDelete from './EntryDelete';
 import ReportBarChart, { formatValue } from '../charts/ReportBarChart';
 import { htmlBarChart, PRINT_CHART_CSS } from '../charts/printBarChart';
 
@@ -527,7 +528,7 @@ export default function AccountingWorkspace({ sections = ['summary', 'income', '
                       <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">{t.category}</td>
                       <td className="py-2 px-3 font-mono text-slate-500">{t.reference}</td>
                       <td className="py-2 px-3 text-slate-600 dark:text-slate-300">{t.source}</td>
-                      <td className="py-2 px-3 font-mono font-bold text-emerald-700 dark:text-emerald-400">{t.amount.toLocaleString()}</td>
+                      <td className="py-2 px-3 font-mono font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">{t.amount.toLocaleString()} <EntryDelete t={t} onNotify={onNotify} /></td>
                     </tr>
                   ))}
                   {shownIncome.length === 0 && <tr><td colSpan={7} className="py-6 text-center text-slate-400">No income entries for this filter.</td></tr>}
@@ -622,7 +623,7 @@ export default function AccountingWorkspace({ sections = ['summary', 'income', '
                       <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">{t.category}</td>
                       <td className="py-2 px-3 text-slate-600 dark:text-slate-300 max-w-xs truncate">{t.description}</td>
                       <td className="py-2 px-3 text-slate-600 dark:text-slate-300">{t.source}</td>
-                      <td className="py-2 px-3 font-mono font-bold text-rose-600 dark:text-rose-400">{t.amount.toLocaleString()}</td>
+                      <td className="py-2 px-3 font-mono font-bold text-rose-600 dark:text-rose-400 whitespace-nowrap">{t.amount.toLocaleString()} <EntryDelete t={t} onNotify={onNotify} /></td>
                     </tr>
                   ))}
                   {shownExpenses.length === 0 && <tr><td colSpan={7} className="py-6 text-center text-slate-400">No expenses recorded for this period.</td></tr>}
@@ -696,7 +697,7 @@ export default function AccountingWorkspace({ sections = ['summary', 'income', '
                 {runningLines.map((l, i) => (
                   <tr key={`${l.txId}-${i}`}><td className="py-1.5 px-3 text-slate-400 dark:text-slate-500 font-mono text-[11px]">{i + 1}</td>
                     <td className="py-1.5 px-3 font-mono text-slate-500">{l.date}</td>
-                    <td className="py-1.5 px-3 font-mono text-slate-500">{l.reference}</td>
+                    <td className="py-1.5 px-3 font-mono text-slate-500 whitespace-nowrap">{l.reference} {(l.debit > 0 || ledgerAccount !== 'All') && <EntryDelete t={{ id: l.txId, category: l.narration, amount: l.debit || l.credit }} onNotify={onNotify} />}</td>
                     <td className={`py-1.5 px-3 font-semibold text-slate-900 dark:text-white ${l.credit ? 'pl-8' : ''}`}>{l.account}</td>
                     <td className="py-1.5 px-3 text-slate-600 dark:text-slate-300 max-w-xs truncate">{l.narration}</td>
                     <td className="py-1.5 px-3 text-right font-mono font-bold text-slate-900 dark:text-white">{l.debit ? l.debit.toLocaleString() : ''}</td>

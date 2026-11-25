@@ -646,10 +646,25 @@ export const database = {
       await flushAll();
       const { data, error } = await supabase.rpc('admin_change', { p_table: table, p_id: id, p_action: action, p_patch: patch, p_reason: reason });
       if (error) return { success: false, msg: error.code === 'PGRST202' ? 'Run the latest supabase/schema.sql in Supabase first.' : error.message };
-      for (const k of new Set([BY_TABLE.get(table)!.key, ...(table === 'members' ? [STORAGE_KEYS.TRANSACTIONS] : table === 'transactions' ? [STORAGE_KEYS.MEMBERS] : []), STORAGE_KEYS.AUDIT])) await pullTable(BY_KEY.get(k)!, true).catch(() => {});
+      for (const k of new Set([BY_TABLE.get(table)!.key, ...(table === 'members' ? [STORAGE_KEYS.TRANSACTIONS] : table === 'transactions' ? [STORAGE_KEYS.MEMBERS, STORAGE_KEYS.LOANS] : []), STORAGE_KEYS.AUDIT])) await pullTable(BY_KEY.get(k)!, true).catch(() => {});
       announce();
       return { success: true, msg: String(data || 'Saved.') };
     } catch { return { success: false, msg: 'No internet. Nothing was changed.' }; }
+  },
+  /** null = not added yet. */
+  async nextOfKin(owner: string): Promise<Row | null> {
+    const { data, error } = await supabase.from('next_of_kin').select('data').eq('owner', owner).maybeSingle();
+    if (error) throw error;
+    return data?.data || null;
+  },
+  async saveNextOfKin(owner: string, kin: object, reason: string): Promise<{ success: boolean; msg: string }> {
+    if (!active) return { success: false, msg: 'This needs an internet connection.' };
+    try {
+      await flushAll();
+      const { error } = await supabase.rpc('save_next_of_kin', { p_owner: owner, p_data: kin, p_reason: reason });
+      if (error) return { success: false, msg: error.code === 'PGRST202' ? 'Run the latest supabase/schema.sql in Supabase first.' : error.message };
+      return { success: true, msg: 'Next of kin saved.' };
+    } catch { return { success: false, msg: 'No internet. The next of kin was not saved.' }; }
   },
   /** Admin: the member record and the login are made in one step. */
   async approveApplication(id: string, reason: string): Promise<{ success: boolean; msg: string }> {

@@ -1447,6 +1447,25 @@ begin
     execute format('delete from public.%I where id = $1', p_table) using p_id;
     if p_table = 'transactions' then
       perform public.change_member_effect(public.member_of_entry(was), null, public.member_effect(was));
+      -- a deleted repayment is owed again
+      if was->>'type' = 'Income' and was->>'category' ~ '^Loan (Repayment \(Principal\)|Interest Income): ' then
+        perform set_config('app.bypass_guard', 'on', true);
+        update public.loans l set data = l.data || jsonb_build_object(
+            'amountPaid', greatest(0, coalesce(public.jnum(l.data->>'amountPaid'), 0) - coalesce(public.jnum(was->>'amount'), 0)),
+            'outstandingBalance', least(coalesce(public.jnum(l.data->>'totalPayable'), 0), coalesce(public.jnum(l.data->>'outstandingBalance'), 0) + coalesce(public.jnum(was->>'amount'), 0)),
+            'status', case when l.data->>'status' = 'CLEARED' then 'ACTIVE' else l.data->>'status' end)
+          || case when was->>'category' like 'Loan Interest%' then jsonb_build_object('interestPaid', greatest(0, coalesce(public.jnum(l.data->>'interestPaid'), 0) - coalesce(public.jnum(was->>'amount'), 0)))
+                  else jsonb_build_object('principalPaid', greatest(0, coalesce(public.jnum(l.data->>'principalPaid'), 0) - coalesce(public.jnum(was->>'amount'), 0))) end
+          || jsonb_build_object('repaymentHistory', coalesce((
+               select jsonb_agg(x order by ord) from (
+                 select ord, case when h->>'reference' = regexp_replace(coalesce(was->>'reference', ''), '-INT$', '')
+                   then h || jsonb_build_object('amount', greatest(0, coalesce(public.jnum(h->>'amount'), 0) - coalesce(public.jnum(was->>'amount'), 0)))
+                          || case when was->>'category' like 'Loan Interest%' then '{"interestPortion":0}'::jsonb else '{"principalPortion":0}'::jsonb end
+                   else h end x
+                 from jsonb_array_elements(case when jsonb_typeof(l.data->'repaymentHistory') = 'array' then l.data->'repaymentHistory' else '[]'::jsonb end) with ordinality y(h, ord)) z
+               where coalesce(public.jnum(x->>'amount'), 0) > 0), '[]'::jsonb))
+         where l.data->>'loanNumber' = substring(was->>'category' from '\(([^()]+)\)\s*$');
+      end if;
     end if;
     before_ := public.audit_brief(was);
   elsif p_action = 'edit' then
@@ -1909,12 +1928,81 @@ begin
   perform set_config('app.bypass_guard', 'on', true);
   insert into public.member_applications (id, user_id, data)
   values (app_id, p_user_id,
-          (app - 'password' - 'kyc') || jsonb_build_object(
+          (app - 'password' - 'kyc' - 'nextOfKin') || jsonb_build_object(
             'id', app_id, 'email', lower(u.email), 'status', 'PENDING_APPROVAL',
             'secretaryApproved', false, 'adminApproved', false, 'memberId', null,
             'userId', p_user_id, 'submittedAt', to_char(now(), 'YYYY-MM-DD')));
+  if p_application ? 'nextOfKin' then
+    insert into public.next_of_kin (owner, data, updated_by) values (app_id, public.clean_kin(p_application->'nextOfKin'), p_user_id);
+  end if;
   perform set_config('app.bypass_guard', 'off', true);
   return app_id;
+end $$;
+
+-- ── Next of kin: kept apart from the member lists (photo), one per member; an applicant's is kept under the application number until approval ──
+create table if not exists public.next_of_kin (
+  owner      text primary key,
+  data       jsonb not null,
+  updated_at timestamptz not null default now(),
+  updated_by uuid
+);
+alter table public.next_of_kin enable row level security;
+create or replace function public.clean_kin(p jsonb) returns jsonb
+language plpgsql immutable set search_path = public as $$
+declare d jsonb;
+begin
+  if p is null or jsonb_typeof(p) <> 'object' then raise exception 'Fill in the next of kin.'; end if;
+  if octet_length(p::text) > 400000 then raise exception 'The photo is too large.'; end if;
+  d := jsonb_strip_nulls(jsonb_build_object('name', left(trim(p->>'name'), 120), 'relationship', left(trim(p->>'relationship'), 60), 'phone', left(trim(p->>'phone'), 40),
+    'email', nullif(left(trim(p->>'email'), 120), ''), 'address', nullif(left(trim(p->>'address'), 200), '')));
+  d := regexp_replace(d::text, '[<>]', '', 'g')::jsonb;
+  if coalesce(d->>'name', '') = '' or coalesce(d->>'relationship', '') = '' or coalesce(d->>'phone', '') = '' then raise exception 'Fill in the next of kin: name, relationship and phone.'; end if;
+  if coalesce(p->>'photo', '') <> '' then
+    if p->>'photo' !~ '^data:image/jpeg;base64,[A-Za-z0-9+/]+=*$' then raise exception 'The next of kin photo must be a picture.'; end if;
+    d := d || jsonb_build_object('photo', p->>'photo');
+  end if;
+  return d;
+end $$;
+create or replace function public.save_next_of_kin(p_owner text, p_data jsonb, p_reason text) returns text
+language plpgsql security definer set search_path = public as $$
+declare mine boolean := not public.is_staff() and p_owner = public.my_member_id(); d jsonb; was jsonb; aid text := 'AUD-' || replace(gen_random_uuid()::text, '-', '');
+begin
+  if not (coalesce(mine, false) or public.is_admin() or public.kyc_desk()) then raise exception 'You are not allowed to change this.'; end if;
+  if not exists (select 1 from public.members where member_id = p_owner) and not exists (select 1 from public.member_applications where id = p_owner) then raise exception 'Member not found.'; end if;
+  if not coalesce(mine, false) and length(trim(coalesce(p_reason, ''))) < 3 then raise exception 'Give a reason.'; end if;
+  d := public.clean_kin(p_data);
+  select data into was from public.next_of_kin where owner = p_owner;
+  insert into public.next_of_kin (owner, data, updated_by) values (p_owner, d, auth.uid())
+  on conflict (owner) do update set data = excluded.data, updated_at = now(), updated_by = auth.uid();
+  insert into public.audit_log (id, data) values (aid, jsonb_build_object('id', aid, 'at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'action', 'saveNextOfKin', 'entity', 'Member', 'entityId', p_owner, 'reason', left(coalesce(nullif(trim(p_reason), ''), 'Own profile'), 300),
+    'summary', 'Saved the next of kin of ' || p_owner, 'details', jsonb_build_object('before', coalesce(was, '{}'::jsonb) - 'photo', 'after', d - 'photo')::text));
+  return 'Saved.';
+end $$;
+create or replace function public.kin_goes_with_member() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  delete from public.next_of_kin where owner = case when tg_table_name = 'members' then to_jsonb(old)->>'member_id' else old.id end;
+  return old;
+end $$;
+drop trigger if exists kin_goes_with_member on public.members;
+create trigger kin_goes_with_member after delete on public.members for each row execute function public.kin_goes_with_member();
+drop trigger if exists kin_goes_with_application on public.member_applications;
+create trigger kin_goes_with_application after delete on public.member_applications for each row execute function public.kin_goes_with_member();
+
+-- ── AI advisor: only an active Admin who passed two-step login, up to 400 questions a day ──
+create table if not exists public.ai_usage (user_id uuid not null, at timestamptz not null default now());
+create index if not exists ai_usage_idx on public.ai_usage (user_id, at);
+alter table public.ai_usage enable row level security;
+create or replace function public.ai_use() returns boolean
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise insufficient_privilege using message = 'Only the Admin can use this.'; end if;
+  perform pg_advisory_xact_lock(hashtext('ai' || auth.uid()::text));
+  delete from public.ai_usage where at < now() - interval '2 days';
+  if (select count(*) from public.ai_usage where user_id = auth.uid() and at > now() - interval '1 day') >= 400 then raise exception 'The advisor''s daily limit was reached. Try again tomorrow.'; end if;
+  insert into public.ai_usage (user_id) values (auth.uid());
+  return true;
 end $$;
 
 -- Connects an approved applicant's login to their member record, making the record if it was never saved.
@@ -1956,6 +2044,7 @@ begin
          active = not exists (select 1 from public.members x where x.member_id = no and x.status = 'SUSPENDED') where id = p_user;
   perform set_config('app.bypass_guard', 'on', true);
   update public.member_applications set data = data || jsonb_build_object('memberId', no) where id = a.id and member_id is distinct from no;
+  insert into public.next_of_kin (owner, data, updated_by) select no, data, updated_by from public.next_of_kin where owner = a.id on conflict (owner) do nothing;
   perform set_config('app.bypass_guard', 'off', true);
   return no;
 end $$;
@@ -2259,6 +2348,9 @@ create policy member_applications_update on public.member_applications for updat
 create policy member_applications_admin_delete on public.member_applications for delete to authenticated
   using ((select public.is_admin()));
 
+create policy next_of_kin_read on public.next_of_kin for select to authenticated
+  using ((not (select public.is_staff()) and owner = (select public.my_member_id())) or (select public.is_admin()) or (select public.kyc_desk()));
+
 -- Chat: a member sees and writes their own conversation; Secretary and Admin all of them;
 -- a person assigned "Send payment details" only the messages about orders
 create policy chat_read on public.chat_messages for select to authenticated
@@ -2300,6 +2392,13 @@ revoke all on function public.reserve_member_no() from public, anon;
 grant execute on function public.reserve_member_no() to authenticated;
 revoke all on function public.audit_brief(jsonb) from public, anon, authenticated;
 revoke all on public.retired_member_nos from anon, authenticated;
+revoke all on public.ai_usage from anon, authenticated;
+revoke insert, update, delete on public.next_of_kin from authenticated;
+revoke all on function public.clean_kin(jsonb) from public, anon, authenticated;
+revoke all on function public.save_next_of_kin(text, jsonb, text) from public, anon;
+grant execute on function public.save_next_of_kin(text, jsonb, text) to authenticated;
+revoke all on function public.ai_use() from public, anon;
+grant execute on function public.ai_use() to authenticated;
 revoke all on function public.approve_payment(text) from public, anon;
 grant execute on function public.approve_payment(text) to authenticated;
 revoke all on function public.approve_share_conversion(text) from public, anon;

@@ -101,7 +101,7 @@ function EntryForm({ t, mode, onClose, onDone }: { t: PettyCashTransaction; mode
           </label>
         ))}
       </div>}
-      <p className="text-amber-600">{/loan/i.test(category) ? 'The loan balance does not change here.' : 'Savings and shares follow this change.'}</p>
+      <p className="text-amber-600">{/loan/i.test(category) ? (mode === 'delete' && /^Loan (Repayment|Interest)/.test(category) ? 'This repayment will be owed again.' : 'The loan balance does not change here.') : mode === 'delete' ? 'It leaves the ledger, the totals, and the savings or shares.' : 'Savings and shares follow this change.'}</p>
       <input value={reason} onChange={e => setReason(e.target.value)} maxLength={300} placeholder="Reason *" aria-label="Reason" className={cls} />
       {error && <p className="font-semibold text-rose-600">{error}</p>}
       <div className="flex justify-end gap-2">
