@@ -1444,7 +1444,11 @@ begin
 
   if p_action = 'delete' then
     perform set_config('app.bypass_guard', 'on', true);
+    perform set_config('app.bin_reason', left(why, 300), true);
+    perform set_config('app.bin_effect', case when p_table = 'transactions' then 'on' else 'off' end, true);
     execute format('delete from public.%I where id = $1', p_table) using p_id;
+    perform set_config('app.bin_reason', '', true);
+    perform set_config('app.bin_effect', 'off', true);
     if p_table = 'transactions' then
       perform public.change_member_effect(public.member_of_entry(was), null, public.member_effect(was));
       -- a deleted repayment is owed again
@@ -2007,6 +2011,111 @@ create trigger kin_goes_with_member after delete on public.members for each row 
 drop trigger if exists kin_goes_with_application on public.member_applications;
 create trigger kin_goes_with_application after delete on public.member_applications for each row execute function public.kin_goes_with_member();
 
+-- ── Bin: everything deleted is kept here; the Admin restores it or deletes it for good ──
+create table if not exists public.deleted_records (
+  id          bigint generated always as identity primary key,
+  tbl         text not null,
+  row_id      text not null,
+  data        jsonb not null,
+  reason      text,
+  effect      boolean not null default false,   -- deleted by the Admin, with its effect on the member's balance or loan taken back
+  deleted_by  uuid,
+  deleted_at  timestamptz not null default now()
+);
+create index if not exists deleted_records_at_idx on public.deleted_records (deleted_at desc);
+alter table public.deleted_records enable row level security;
+create or replace function public.keep_deleted() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.deleted_records (tbl, row_id, data, reason, effect, deleted_by)
+  values (tg_table_name, coalesce(to_jsonb(old)->>'id', to_jsonb(old)->>'owner'), to_jsonb(old),
+          nullif(current_setting('app.bin_reason', true), ''), coalesce(current_setting('app.bin_effect', true), '') = 'on', auth.uid());
+  return old;
+end $$;
+do $$
+declare t text;
+begin
+  foreach t in array array['members','member_applications','kyc_submissions','payment_requests','share_conversions','loans','transactions','investors',
+      'dividends','period_closes','sms_messages','staff','task_assignments','chat_messages','cattle','milk_logs','cow_milk_records','health_records',
+      'breeding_records','feed_inventory','mobile_money_payments','next_of_kin']
+  loop
+    execute format('drop trigger if exists keep_deleted on public.%I', t);
+    execute format('create trigger keep_deleted before delete on public.%I for each row execute function public.keep_deleted()', t);
+  end loop;
+end $$;
+
+create or replace function public.restore_deleted(p_id bigint, p_reason text) returns text
+language plpgsql security definer set search_path = public as $$
+declare b record; cols text; d jsonb; amt numeric; there boolean; interest boolean; who text;
+        aid text := 'AUD-' || replace(gen_random_uuid()::text, '-', ''); why text := trim(coalesce(p_reason, ''));
+begin
+  if not public.is_admin() then raise exception 'Only the Admin can do this.'; end if;
+  if length(why) < 3 then raise exception 'Give a reason.'; end if;
+  select * into b from public.deleted_records where id = p_id for update;
+  if not found then raise exception 'This is no longer in the bin.'; end if;
+  if b.tbl = 'next_of_kin' then
+    there := exists (select 1 from public.next_of_kin where owner = b.row_id);
+  else
+    execute format('select exists (select 1 from public.%I where id = $1)', b.tbl) into there using b.row_id;
+  end if;
+  if there then raise exception 'A record with the number % is already there.', b.row_id; end if;
+  select string_agg(quote_ident(column_name), ', ') into cols from information_schema.columns
+   where table_schema = 'public' and table_name = b.tbl and is_generated = 'NEVER' and is_identity = 'NO' and b.data ? column_name;
+  d := b.data->'data';
+  who := coalesce(b.data->>'member_id', b.row_id);
+  perform set_config('app.bypass_guard', 'on', true);
+  perform set_config('app.money_posted', 'on', true);
+  if b.tbl = 'members' then delete from public.retired_member_nos where member_id = who; end if;
+  execute format('insert into public.%1$I (%2$s) select %2$s from jsonb_populate_record(null::public.%1$I, $1)', b.tbl, cols) using b.data;
+  if b.tbl = 'transactions' and b.effect then
+    perform public.change_member_effect(public.member_of_entry(d), public.member_effect(d), null);
+    -- a repayment counts again on its loan
+    if d->>'type' = 'Income' and d->>'category' ~ '^Loan (Repayment \(Principal\)|Interest Income): ' then
+      amt := coalesce(public.jnum(d->>'amount'), 0);
+      interest := d->>'category' like 'Loan Interest%';
+      perform set_config('app.bypass_guard', 'on', true);
+      update public.loans l set data = l.data || jsonb_build_object(
+          'amountPaid', coalesce(public.jnum(l.data->>'amountPaid'), 0) + amt,
+          'outstandingBalance', greatest(0, coalesce(public.jnum(l.data->>'outstandingBalance'), 0) - amt),
+          'status', case when coalesce(public.jnum(l.data->>'outstandingBalance'), 0) - amt <= 0 then 'CLEARED' else l.data->>'status' end,
+          case when interest then 'interestPaid' else 'principalPaid' end,
+          coalesce(public.jnum(l.data->>case when interest then 'interestPaid' else 'principalPaid' end), 0) + amt,
+          'repaymentHistory', coalesce(case when jsonb_typeof(l.data->'repaymentHistory') = 'array' then l.data->'repaymentHistory' end, '[]'::jsonb)
+            || jsonb_build_array(jsonb_build_object('reference', regexp_replace(coalesce(d->>'reference', ''), '-INT$', ''), 'date', d->>'date', 'amount', amt,
+                 'principalPortion', case when interest then 0 else amt end, 'interestPortion', case when interest then amt else 0 end)))
+       where l.data->>'loanNumber' = substring(d->>'category' from '\(([^()]+)\)\s*$');
+    end if;
+  end if;
+  -- a member comes back with their next of kin
+  if b.tbl = 'members' then
+    insert into public.next_of_kin (owner, data, updated_at, updated_by)
+    select x.row_id, x.data->'data', now(), auth.uid() from public.deleted_records x
+     where x.tbl = 'next_of_kin' and x.row_id = who order by x.id desc limit 1
+    on conflict (owner) do nothing;
+    delete from public.deleted_records x where x.tbl = 'next_of_kin' and x.row_id = who and exists (select 1 from public.next_of_kin n where n.owner = who);
+  end if;
+  perform set_config('app.money_posted', 'off', true);
+  perform set_config('app.bypass_guard', 'off', true);
+  delete from public.deleted_records where id = p_id;
+  insert into public.audit_log (id, data) values (aid, jsonb_build_object('id', aid, 'at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'action', 'restore', 'entity', b.tbl, 'entityId', b.row_id, 'reason', left(why, 300),
+    'summary', 'Restored ' || b.tbl || ' ' || b.row_id || coalesce(' (' || coalesce(d->>'name', d->>'memberName', d->>'fullName', d->>'category') || ')', '')));
+  return 'Restored.';
+end $$;
+
+create or replace function public.purge_deleted(p_id bigint, p_reason text) returns text
+language plpgsql security definer set search_path = public as $$
+declare b record; aid text := 'AUD-' || replace(gen_random_uuid()::text, '-', '');
+begin
+  if not public.is_admin() then raise exception 'Only the Admin can do this.'; end if;
+  if length(trim(coalesce(p_reason, ''))) < 3 then raise exception 'Give a reason.'; end if;
+  delete from public.deleted_records where id = p_id returning * into b;
+  if not found then raise exception 'This is no longer in the bin.'; end if;
+  insert into public.audit_log (id, data) values (aid, jsonb_build_object('id', aid, 'at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'action', 'deleteForGood', 'entity', b.tbl, 'entityId', b.row_id, 'reason', left(trim(p_reason), 300), 'summary', 'Deleted for good from the bin: ' || b.tbl || ' ' || b.row_id));
+  return 'Deleted for good.';
+end $$;
+
 -- ── AI advisor: only an active Admin who passed two-step login, up to 400 questions a day ──
 create table if not exists public.ai_usage (user_id uuid not null, at timestamptz not null default now());
 create index if not exists ai_usage_idx on public.ai_usage (user_id, at);
@@ -2366,6 +2475,7 @@ create policy member_applications_update on public.member_applications for updat
 create policy member_applications_admin_delete on public.member_applications for delete to authenticated
   using ((select public.is_admin()));
 
+create policy deleted_records_read on public.deleted_records for select to authenticated using ((select public.is_admin()));
 create policy next_of_kin_read on public.next_of_kin for select to authenticated
   using ((not (select public.is_staff()) and owner = (select public.my_member_id())) or (select public.is_admin()) or (select public.kyc_desk()));
 
@@ -2417,6 +2527,13 @@ revoke all on function public.save_next_of_kin(text, jsonb, text) from public, a
 grant execute on function public.save_next_of_kin(text, jsonb, text) to authenticated;
 revoke all on function public.ai_use() from public, anon;
 grant execute on function public.ai_use() to authenticated;
+revoke insert, update, delete on public.deleted_records from authenticated;
+revoke all on public.deleted_records from anon;
+revoke all on function public.keep_deleted() from public, anon, authenticated;
+revoke all on function public.restore_deleted(bigint, text) from public, anon;
+grant execute on function public.restore_deleted(bigint, text) to authenticated;
+revoke all on function public.purge_deleted(bigint, text) from public, anon;
+grant execute on function public.purge_deleted(bigint, text) to authenticated;
 revoke all on function public.approve_payment(text) from public, anon;
 grant execute on function public.approve_payment(text) to authenticated;
 revoke all on function public.approve_share_conversion(text) from public, anon;

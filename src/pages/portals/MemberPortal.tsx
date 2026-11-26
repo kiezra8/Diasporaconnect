@@ -268,7 +268,8 @@ export default function MemberPortal() {
     setIsSavingProfile(true);
 
     try {
-      const finalPhoto = editPhotoUrl || memberPhoto || '';
+      const finalPhoto = editPhotoUrl;
+      holdReason('Own profile');
 
       // 1. Update in SaccoFarmStore
       SaccoFarmStore.updateMember(currentMember.id, {

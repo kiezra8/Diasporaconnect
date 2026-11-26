@@ -651,6 +651,26 @@ export const database = {
       return { success: true, msg: String(data || 'Saved.') };
     } catch { return { success: false, msg: 'No internet. Nothing was changed.' }; }
   },
+  /** Admin: what was deleted, newest first. */
+  async binList(): Promise<{ id: number; tbl: string; row_id: string; data: Row; reason: string | null; deleted_at: string }[]> {
+    const { data, error } = await supabase.from('deleted_records').select('id,tbl,row_id,data,reason,deleted_at').order('id', { ascending: false }).limit(500);
+    if (error) throw new Error(error.code === '42P01' || error.code === 'PGRST205' ? 'Run the latest supabase/schema.sql in Supabase first.' : error.message);
+    return data || [];
+  },
+  /** Admin: puts a deleted record back, or deletes it for good. */
+  async binAction(id: number, table: string, restore: boolean, reason: string): Promise<{ success: boolean; msg: string }> {
+    if (!active) return { success: false, msg: 'This needs an internet connection.' };
+    try {
+      const { data, error } = await supabase.rpc(restore ? 'restore_deleted' : 'purge_deleted', { p_id: id, p_reason: reason });
+      if (error) return { success: false, msg: error.code === 'PGRST202' ? 'Run the latest supabase/schema.sql in Supabase first.' : error.message };
+      if (restore) {
+        const keys = [BY_TABLE.get(table)?.key, ...(table === 'transactions' ? [STORAGE_KEYS.MEMBERS, STORAGE_KEYS.LOANS] : table === 'members' ? [STORAGE_KEYS.TRANSACTIONS] : []), STORAGE_KEYS.AUDIT];
+        for (const k of keys) if (k && BY_KEY.get(k)) await pullTable(BY_KEY.get(k)!, true).catch(() => {});
+        announce();
+      }
+      return { success: true, msg: String(data) };
+    } catch { return { success: false, msg: 'No internet. Nothing was changed.' }; }
+  },
   /** null = not added yet. */
   async nextOfKin(owner: string): Promise<Row | null> {
     const { data, error } = await supabase.from('next_of_kin').select('data').eq('owner', owner).maybeSingle();

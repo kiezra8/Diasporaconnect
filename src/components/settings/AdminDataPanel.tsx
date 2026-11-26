@@ -3,6 +3,8 @@ import { Pencil, Trash2 } from 'lucide-react';
 import { database } from '../../services/database';
 import ReasonHistory from '../ReasonHistory';
 import OtherSelect from '../OtherSelect';
+import DataFiles from './DataFiles';
+import BinPanel from './BinPanel';
 import { MEMBER_TYPES } from '../../services/saccoFarmStore';
 
 // Everything the Admin can edit or delete (the audit trail itself never changes)
@@ -27,6 +29,7 @@ const SECTIONS: { table: string; label: string }[] = [
   { table: 'health_records', label: 'Health' },
   { table: 'breeding_records', label: 'Breeding' },
   { table: 'feed_inventory', label: 'Feeds' },
+  { table: 'bin', label: 'Bin (deleted)' },
 ];
 const LOCKED = new Set(['id', 'verifiedUid', 'accountantUid', 'postedTransactionId', 'viaChat', 'userId']);
 const LOCKED_BY: Record<string, string[]> = {
@@ -114,14 +117,19 @@ export default function AdminDataPanel({ onNotify }: { onNotify?: (m: string) =>
 
   return (
     <div className="space-y-4">
-      <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">All Data</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">All Data</h3>
+        {table !== 'bin' && <DataFiles key={table} table={table} title={SECTIONS.find(s => s.table === table)?.label || table} rows={rows} all={database.rowsOf(table)}
+          idOf={r => idOf(table, r)} locked={k => LOCKED.has(k) || (LOCKED_BY[table] || []).includes(k)} onNotify={onNotify} />}
+      </div>
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
         <div className="flex flex-col sm:flex-row gap-2">
           <select value={table} onChange={e => { setTable(e.target.value); setShown(50); setQ(''); }} aria-label="Records" className={`${input} sm:w-60 font-bold`}>
             {SECTIONS.map(s => <option key={s.table} value={s.table}>{s.label}</option>)}
           </select>
-          <input value={q} onChange={e => { setQ(e.target.value); setShown(50); }} placeholder="Search" className={input} />
+          {table !== 'bin' && <input value={q} onChange={e => { setQ(e.target.value); setShown(50); }} placeholder="Search" className={input} />}
         </div>
+        {table === 'bin' ? <BinPanel onNotify={onNotify} /> : <>
         <div className="divide-y divide-slate-100 dark:divide-slate-800">
           {rows.length === 0 && <p className="p-6 text-center text-xs text-slate-500">No records.</p>}
           {rows.slice(0, shown).map((r, i) => (
@@ -137,6 +145,7 @@ export default function AdminDataPanel({ onNotify }: { onNotify?: (m: string) =>
           ))}
         </div>
         {rows.length > shown && <button type="button" onClick={() => setShown(n => n + 100)} className="text-xs font-bold text-emerald-700 dark:text-emerald-400">Show more ({rows.length - shown})</button>}
+        </>}
       </div>
 
       {open && (

@@ -8,7 +8,7 @@ import OtherSelect from '../../components/OtherSelect';
 import GiveLogin, { PasswordField, LoginReady } from '../../components/members/MemberLogin';
 import { database } from '../../services/database';
 import MoneyEdit from '../../components/members/MoneyEdit';
-import NextOfKin, { EMPTY_KIN, KinFields, kinProblem, noKin } from '../../components/members/NextOfKin';
+import NextOfKin, { EMPTY_KIN, KinFields, kinProblem, noKin, profilePhoto } from '../../components/members/NextOfKin';
 import EntryDelete from '../../components/accounting/EntryDelete';
 import AdvisorChat from '../../components/ai/AdvisorChat';
 import { database as kinDb } from '../../services/database';
@@ -94,6 +94,7 @@ import {
   Repeat,
   MessageSquare,
   Pencil,
+  Upload,
 } from 'lucide-react';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -3890,9 +3891,26 @@ export default function AdminPortal() {
             {/* Header */}
             <div className="sticky top-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-6 py-4 flex items-center justify-between rounded-t-3xl z-10">
               <div className="flex items-center gap-4">
-                <div className="w-12 h-12 rounded-2xl bg-emerald-600/20 text-emerald-500 font-bold text-lg flex items-center justify-center border border-emerald-500/30 shrink-0">
-                  {selectedMember.name.slice(0, 2).toUpperCase()}
-                </div>
+                <label className="relative cursor-pointer shrink-0" title="Change photo">
+                  {selectedMember.avatar
+                    ? <img src={selectedMember.avatar} alt={selectedMember.name} className="w-12 h-12 rounded-2xl object-cover object-top border border-emerald-500/30" />
+                    : <div className="w-12 h-12 rounded-2xl bg-emerald-600/20 text-emerald-500 font-bold text-lg flex items-center justify-center border border-emerald-500/30">{selectedMember.name.slice(0, 2).toUpperCase()}</div>}
+                  <span className="absolute -bottom-1 -right-1 p-1 rounded-lg bg-emerald-600 text-white"><Upload className="w-3 h-3" /></span>
+                  <input type="file" accept="image/*" aria-label={`Photo of ${selectedMember.name}`} className="sr-only" onChange={async e => {
+                    const f = e.target.files?.[0]; e.target.value = '';
+                    if (!f) return;
+                    try {
+                      const avatar = await profilePhoto(f);
+                      const why = window.prompt(`Photo of ${selectedMember.name}
+
+Reason:`, 'Member photo');
+                      if (!why || why.trim().length < 3) return;
+                      const r = await database.adminChange('members', selectedMember.id, 'edit', { avatar }, why.trim());
+                      notify(r.success ? 'Photo saved.' : r.msg);
+                      if (r.success) setSelectedMember({ ...selectedMember, avatar });
+                    } catch (err: any) { notify(err?.message || 'The photo was not saved.'); }
+                  }} />
+                </label>
                 <div>
                   <p className="text-base font-extrabold text-slate-900 dark:text-white">{selectedMember.name}</p>
                   <p className="text-xs text-emerald-500 font-mono font-bold">{selectedMember.memberId}</p>
