@@ -4,7 +4,7 @@ import { database } from '../../services/database';
 
 type Item = Awaited<ReturnType<typeof database.binList>>[number];
 const NAMES: Record<string, string> = {
-  members: 'Member', member_applications: 'Application', kyc_submissions: 'ID document', payment_requests: 'Deposit / withdrawal', share_conversions: 'Share conversion',
+  members: 'Member', member_applications: 'Application', payment_requests: 'Deposit / withdrawal', share_conversions: 'Share conversion',
   loans: 'Loan', transactions: 'Transaction', investors: 'Investor', dividends: 'Dividend', period_closes: 'Month close', sms_messages: 'SMS', staff: 'Staff',
   task_assignments: 'Task', chat_messages: 'Chat message', cattle: 'Cow', milk_logs: 'Daily milk', cow_milk_records: 'Milk per cow', health_records: 'Health',
   breeding_records: 'Breeding', feed_inventory: 'Feed', mobile_money_payments: 'Mobile money', next_of_kin: 'Next of kin',

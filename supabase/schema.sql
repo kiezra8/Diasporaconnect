@@ -62,8 +62,6 @@ create table if not exists public.profiles (
   updated_at  timestamptz not null default now()
 );
 create index if not exists profiles_member_idx on public.profiles (member_id);
--- No KYC needed for this person. Set only in Supabase (SQL Editor / table editor), never from the app.
-alter table public.profiles add column if not exists kyc_exempt boolean not null default false;
 
 -- Two-step login: true when this session was confirmed with an authenticator-app code.
 -- Staff powers only work in such a session; a staff password alone opens nothing.
@@ -135,7 +133,7 @@ create table if not exists public.members (
 );
 create index if not exists members_email_idx on public.members (email);
 
--- Membership applications from the sign-up page (KYC included)
+-- Membership applications from the sign-up page
 create sequence if not exists public.member_application_no;
 create table if not exists public.member_applications (
   id                  text primary key,
@@ -154,22 +152,6 @@ create table if not exists public.member_applications (
   updated_by          uuid default auth.uid()
 );
 create index if not exists member_applications_user_idx on public.member_applications (user_id);
-
--- KYC submissions
-create table if not exists public.kyc_submissions (
-  id            text primary key,
-  seq           bigint generated always as identity unique,
-  data          jsonb not null,
-  member_id     text generated always as (data->>'memberId') stored,
-  status        text generated always as (data->>'status') stored,
-  id_type       text generated always as (data->>'idType') stored,
-  id_number     text generated always as (data->>'idNumber') stored,
-  submitted_at  text generated always as (data->>'submittedAt') stored,
-  created_at    timestamptz not null default now(),
-  updated_at    timestamptz not null default now(),
-  updated_by    uuid default auth.uid()
-);
-create index if not exists kyc_member_idx on public.kyc_submissions (member_id);
 
 -- Deposits & withdrawals submitted by members (verify → approve)
 create table if not exists public.payment_requests (
@@ -502,7 +484,6 @@ language sql immutable as $$
     when 'record_expenses'     then array['ACCOUNTANT']
     when 'post_journals'       then array['ACCOUNTANT']
     when 'loan_processing'     then array['ACCOUNTANT', 'ADMIN']
-    when 'kyc_review'          then array['SECRETARY', 'ADMIN']
     when 'member_registration' then array['SECRETARY']
     when 'month_end_close'     then array['ACCOUNTANT']
     when 'dividends'           then array['ADMIN']
@@ -547,10 +528,10 @@ language sql stable security definer set search_path = public as $$
                                    'post_journals','loan_processing','month_end_close','dividends'])
 $$;
 
--- Member records: registration, KYC, SMS (plus everyone with money tasks)
+-- Member records: registration, SMS (plus everyone with money tasks)
 create or replace function public.sacco_records() returns boolean
 language sql stable security definer set search_path = public as $$
-  select public.sacco_finance() or public.has_any_task(array['member_registration','kyc_review','sms_broadcast'])
+  select public.sacco_finance() or public.has_any_task(array['member_registration','sms_broadcast'])
 $$;
 
 -- Farm: milk, herd, health, feeds, breeding
@@ -575,10 +556,10 @@ create or replace function public.sacco_staff() returns boolean
 language sql stable security definer set search_path = public as $$
   select public.is_staff() and (coalesce(public.my_role() <> 'FARM_WORKER', false) or public.sacco_records())
 $$;
--- ID documents: only the people who review them
-create or replace function public.kyc_desk() returns boolean
+-- Registering members and their applications
+create or replace function public.member_desk() returns boolean
 language sql stable security definer set search_path = public as $$
-  select public.has_any_task(array['kyc_review','member_registration'])
+  select public.has_task('member_registration')
 $$;
 
 -- Money figures and shares of members: only the Admin and the Secretary
@@ -616,7 +597,7 @@ end $$;
 do $$
 declare t text;
 begin
-  foreach t in array array['members','kyc_submissions','payment_requests','share_conversions','loans','transactions','investors'] loop
+  foreach t in array array['members','payment_requests','share_conversions','loans','transactions','investors'] loop
     if exists (select 1 from pg_attribute where attrelid = format('public.%I', t)::regclass and attname = 'member_id' and attgenerated = 's') then
       execute format('alter table public.%I alter column member_id drop expression', t);
     end if;
@@ -666,7 +647,7 @@ drop function if exists public.touch_row() cascade;
 do $$
 declare t text;
 begin
-  foreach t in array array['members','member_applications','kyc_submissions','payment_requests','share_conversions','loans',
+  foreach t in array array['members','member_applications','payment_requests','share_conversions','loans',
     'transactions','investors','dividends','period_closes','sms_messages','staff','task_assignments',
     'cattle','milk_logs','cow_milk_records','health_records','breeding_records','feed_inventory']
   loop
@@ -782,7 +763,7 @@ begin
   end if;
   perform set_config('app.bypass_guard', 'on', true);
   if tg_op = 'DELETE' then
-    update public.profiles set active = false, member_id = null, kyc_exempt = false where member_id = mid and role = 'MEMBER';
+    update public.profiles set active = false, member_id = null where member_id = mid and role = 'MEMBER';
   else
     update public.profiles set active = ok where member_id = mid and role = 'MEMBER' and active is distinct from ok;
   end if;
@@ -835,7 +816,7 @@ create or replace function public.reserve_member_no() returns text
 language plpgsql security definer set search_path = public as $$
 declare n bigint;
 begin
-  if not public.kyc_desk() then raise exception 'Only the Secretary or Admin can add members.'; end if;
+  if not public.member_desk() then raise exception 'Only the Secretary or Admin can add members.'; end if;
   insert into public.app_settings (key, value) values ('last_member_no', to_jsonb(1))
   on conflict (key) do update set value = to_jsonb(coalesce(public.jnum(app_settings.value #>> '{}'), 0)::bigint + 1)
   returning (value #>> '{}')::bigint into n;
@@ -882,8 +863,6 @@ begin
     -- once payment has been arranged in the chat, the order itself can no longer be altered
     if tg_op = 'UPDATE' and (old.data ? 'payTo' or old.data ? 'tid') then new.data := old.data; end if;
     if coalesce(public.jnum(new.data->>'amount'), 0) <= 0 then raise exception 'The amount must be more than zero.'; end if;
-  elsif tg_table_name = 'kyc_submissions' then
-    new.data := (new.data - 'reviewedBy' - 'reviewedAt' - 'rejectionReason') || jsonb_build_object('status', 'PENDING');
   elsif tg_table_name = 'share_conversions' then
     new.data := (new.data - 'accountantApprovedAt' - 'accountantApprovedBy' - 'adminApprovedAt' - 'adminApprovedBy' - 'rejectionReason')
              || jsonb_build_object('status', 'PENDING', 'accountantApproved', false, 'adminApproved', false);
@@ -894,7 +873,7 @@ end $$;
 do $$
 declare t text;
 begin
-  foreach t in array array['payment_requests','kyc_submissions','share_conversions'] loop
+  foreach t in array array['payment_requests','share_conversions'] loop
     execute format('drop trigger if exists clean_member_request on public.%I', t);
     execute format('create trigger clean_member_request before insert or update on public.%I for each row execute function public.clean_member_request()', t);
   end loop;
@@ -906,26 +885,6 @@ language sql stable security definer set search_path = public as $$
   select exists (select 1 from public.members m
                   where m.member_id = p_member_id and m.email is not null and m.email = public.my_email())
 $$;
-
--- KYC: only the people assigned "Review member KYC" decide, and never on their own KYC
-create or replace function public.guard_kyc_review() returns trigger
-language plpgsql security definer set search_path = public as $$
-begin
-  if auth.uid() is null then return new; end if;
-  if new.data->>'status' in ('VERIFIED', 'REJECTED')
-     and (tg_op = 'INSERT' or old.data->>'status' is distinct from new.data->>'status') then
-    if not public.has_task('kyc_review') then
-      raise exception 'Only the people assigned "Review member KYC" can verify or return KYC.';
-    end if;
-    if public.is_own_member(coalesce(new.member_id, new.data->>'memberId')) then
-      raise exception 'You cannot review your own KYC. Another reviewer must do it.';
-    end if;
-  end if;
-  return new;
-end $$;
-drop trigger if exists guard_kyc_review on public.kyc_submissions;
-create trigger guard_kyc_review before insert or update on public.kyc_submissions
-  for each row execute function public.guard_kyc_review();
 
 -- Filled in only by the chat (payment details sent, transaction ID, payout, receipt); a save from
 -- anywhere else keeps what the chat recorded.
@@ -1077,16 +1036,12 @@ begin
      and (select count(*) from public.payment_requests where member_id = public.my_member_id() and status = 'PENDING_VERIFICATION') >= 5 then
     raise exception 'You already have 5 orders waiting.';
   end if;
-  if tg_table_name = 'kyc_submissions' and not public.is_staff()
-     and exists (select 1 from public.kyc_submissions where member_id = public.my_member_id() and status = 'PENDING') then
-    raise exception 'Your KYC is already under review.';
-  end if;
   return new;
 end $$;
 do $$
 declare r record;
 begin
-  for r in select * from (values ('chat_messages','updated_by',120,1500), ('payment_requests','updated_by',20,600), ('kyc_submissions','updated_by',5,200),
+  for r in select * from (values ('chat_messages','updated_by',120,1500), ('payment_requests','updated_by',20,600),
                                  ('share_conversions','updated_by',10,100), ('audit_log','user_id',300,5000)) v(t, c, m, st) loop
     execute format('create index if not exists %I on public.%I (%I, created_at)', r.t || '_rate_idx', r.t, r.c);
     execute format('drop trigger if exists a0_limit_rate on public.%I', r.t);
@@ -1436,7 +1391,7 @@ declare
 begin
   if not public.is_admin() then raise exception 'Only the Admin can do this.'; end if;
   if length(why) < 3 then raise exception 'Give a reason.'; end if;
-  if p_table <> all (array['members','member_applications','kyc_submissions','payment_requests','share_conversions','loans','transactions','investors',
+  if p_table <> all (array['members','member_applications','payment_requests','share_conversions','loans','transactions','investors',
       'dividends','period_closes','sms_messages','staff','task_assignments','chat_messages','cattle','milk_logs','cow_milk_records','health_records',
       'breeding_records','feed_inventory']) then raise exception 'This record cannot be changed here.'; end if;
   execute format('select data from public.%I where id = $1 for update', p_table) into was using p_id;
@@ -1476,7 +1431,7 @@ begin
     if p_table = 'chat_messages' then raise exception 'A chat message can be deleted, not rewritten.'; end if;
     if jsonb_typeof(patch) <> 'object' then raise exception 'Nothing to change.'; end if;
     patch := patch - 'id' - 'verifiedUid' - 'accountantUid' - 'postedTransactionId' - 'viaChat';
-    if p_table in ('members', 'payment_requests', 'share_conversions', 'member_applications', 'kyc_submissions') then patch := patch - 'memberId'; end if;
+    if p_table in ('members', 'payment_requests', 'share_conversions', 'member_applications') then patch := patch - 'memberId'; end if;
     -- money moves only through Approve: an order's progress is never typed in
     if p_table in ('payment_requests', 'share_conversions') then
       patch := patch - 'status' - 'accountantApproved' - 'adminApproved' - 'verifiedBy' - 'approvedBy' - 'tid' - 'payTo' - 'payoutTid' - 'receivedAt';
@@ -1697,8 +1652,6 @@ create trigger guard_period_reopen before update on public.period_closes
 create or replace function public.guard_profile_edit() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
-  -- KYC exemption is decided by the database only: nobody can change it through the app
-  if auth.uid() is not null and coalesce(current_setting('app.bypass_guard', true), '') <> 'on' then new.kyc_exempt := old.kyc_exempt; end if;
   if auth.uid() is null or public.is_admin() or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then
     return new;
   end if;
@@ -1743,8 +1696,7 @@ begin
    where trim(email) = lower(trim(p.email)) and coalesce(public.jbool(data->>'loginAllowed'), false) order by seq limit 1;
   if m is not null then
     perform set_config('app.bypass_guard', 'on', true);
-    -- already in the SACCO's records (added by the Admin or Secretary): no KYC
-    update public.profiles set member_id = m, kyc_exempt = true,
+    update public.profiles set member_id = m,
            full_name = coalesce((select nullif(x.name, '') from public.members x where x.member_id = m), full_name),
            active = active and not exists (select 1 from public.members x where x.member_id = m and x.status = 'SUSPENDED') where id = p_user;
     perform set_config('app.bypass_guard', 'off', true);
@@ -1851,7 +1803,7 @@ begin
   if auth.uid() is not null and not public.is_staff() then return new; end if;
   if new.email is not null and new.email <> '' and coalesce(public.jbool(new.data->>'loginAllowed'), false) then
     perform set_config('app.bypass_guard', 'on', true);
-    update public.profiles p set member_id = new.member_id, kyc_exempt = true, full_name = coalesce(nullif(new.name, ''), p.full_name), active = (tg_op = 'INSERT' or p.active) and coalesce(new.status, 'ACTIVE') <> 'SUSPENDED'
+    update public.profiles p set member_id = new.member_id, full_name = coalesce(nullif(new.name, ''), p.full_name), active = (tg_op = 'INSERT' or p.active) and coalesce(new.status, 'ACTIVE') <> 'SUSPENDED'
      where p.email = new.email and p.role = 'MEMBER' and p.member_id is null
        and exists (select 1 from auth.users u where u.id = p.id and u.email_confirmed_at is not null);
     perform set_config('app.bypass_guard', 'off', true);
@@ -1869,11 +1821,6 @@ do $$ begin
    where not (m.data ? 'loginAllowed') and exists (select 1 from public.profiles p where p.member_id = m.member_id and p.role = 'MEMBER');
   perform set_config('app.bypass_guard', 'off', true);
 end $$;
-
--- Members already linked before this rule existed (added by staff, no sign-up application)
-update public.profiles p set kyc_exempt = true
- where p.role = 'MEMBER' and p.member_id is not null and not p.kyc_exempt
-   and not exists (select 1 from public.member_applications a where a.member_id = p.member_id);
 
 -- When the Admin approves an application, the applicant's login is linked to the new member
 create or replace function public.on_application_approved() returns trigger
@@ -1949,7 +1896,7 @@ begin
   perform set_config('app.bypass_guard', 'on', true);
   insert into public.member_applications (id, user_id, data)
   values (app_id, p_user_id,
-          (app - 'password' - 'kyc' - 'nextOfKin') || jsonb_build_object(
+          (app - 'password' - 'nextOfKin') || jsonb_build_object(
             'id', app_id, 'email', lower(u.email), 'status', 'PENDING_APPROVAL',
             'secretaryApproved', false, 'adminApproved', false, 'memberId', null,
             'userId', p_user_id, 'submittedAt', to_char(now(), 'YYYY-MM-DD')));
@@ -1988,7 +1935,7 @@ create or replace function public.save_next_of_kin(p_owner text, p_data jsonb, p
 language plpgsql security definer set search_path = public as $$
 declare mine boolean := not public.is_staff() and p_owner = public.my_member_id(); d jsonb; was jsonb; aid text := 'AUD-' || replace(gen_random_uuid()::text, '-', '');
 begin
-  if not (coalesce(mine, false) or public.is_admin() or public.kyc_desk()) then raise exception 'You are not allowed to change this.'; end if;
+  if not (coalesce(mine, false) or public.is_admin() or public.member_desk()) then raise exception 'You are not allowed to change this.'; end if;
   if not exists (select 1 from public.members where member_id = p_owner) and not exists (select 1 from public.member_applications where id = p_owner) then raise exception 'Member not found.'; end if;
   if not coalesce(mine, false) and length(trim(coalesce(p_reason, ''))) < 3 then raise exception 'Give a reason.'; end if;
   d := public.clean_kin(p_data);
@@ -2035,7 +1982,7 @@ end $$;
 do $$
 declare t text;
 begin
-  foreach t in array array['members','member_applications','kyc_submissions','payment_requests','share_conversions','loans','transactions','investors',
+  foreach t in array array['members','member_applications','payment_requests','share_conversions','loans','transactions','investors',
       'dividends','period_closes','sms_messages','staff','task_assignments','chat_messages','cattle','milk_logs','cow_milk_records','health_records',
       'breeding_records','feed_inventory','mobile_money_payments','next_of_kin']
   loop
@@ -2345,7 +2292,7 @@ end $$;
 do $$
 declare t text;
 begin
-  foreach t in array array['profiles','members','member_applications','kyc_submissions','payment_requests','share_conversions','loans',
+  foreach t in array array['profiles','members','member_applications','payment_requests','share_conversions','loans',
     'transactions','investors','dividends','period_closes','sms_messages','audit_log','staff','task_assignments','app_settings',
     'mobile_money_payments','chat_messages','retired_member_nos','cattle','milk_logs','cow_milk_records','health_records','breeding_records','feed_inventory']
   loop
@@ -2360,6 +2307,19 @@ begin
   for r in select policyname, tablename from pg_policies where schemaname = 'public' loop
     execute format('drop policy if exists %I on public.%I', r.policyname, r.tablename);
   end loop;
+end $$;
+
+-- KYC is no longer used: its table, rules and data are removed
+drop table if exists public.kyc_submissions cascade;
+drop function if exists public.guard_kyc_review() cascade;
+drop function if exists public.kyc_desk() cascade;
+alter table public.profiles drop column if exists kyc_exempt;
+delete from public.task_assignments where id = 'kyc_review';
+delete from public.deleted_records where tbl = 'kyc_submissions';
+do $$ begin
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.member_applications set data = data - 'kyc' where data ? 'kyc';
+  perform set_config('app.bypass_guard', 'off', true);
 end $$;
 
 -- Profiles: your own; staff see all; only the Admin changes roles (trigger above)
@@ -2389,12 +2349,6 @@ begin
     execute format('create policy %1$s_read on public.%1$I for select to authenticated using ((select public.is_staff()) or (select public.is_approved_member()))', t);
   end loop;
 
-  -- ID documents
-  create policy kyc_read on public.kyc_submissions for select to authenticated
-    using ((select public.kyc_desk()) or member_id = (select public.my_member_id()));
-  create policy kyc_write_ins on public.kyc_submissions for insert to authenticated with check ((select public.kyc_desk()));
-  create policy kyc_write_upd on public.kyc_submissions for update to authenticated using ((select public.kyc_desk())) with check ((select public.kyc_desk()));
-  create policy kyc_write_del on public.kyc_submissions for delete to authenticated using ((select public.is_admin()));
   -- the farm posts and sees only its own ledger entries
   create policy transactions_farm_read on public.transactions for select to authenticated
     using ((select public.farm_writer()) and member_id is null
@@ -2404,7 +2358,7 @@ begin
   foreach t in array array['members','sms_messages']
   loop
     execute format('create policy %1$s_write_ins on public.%1$I for insert to authenticated with check ((select public.%2$s))', t,
-      case when t = 'members' then 'kyc_desk()' else 'sacco_records()' end);
+      case when t = 'members' then 'member_desk()' else 'sacco_records()' end);
     execute format('create policy %1$s_write_upd on public.%1$I for update to authenticated using ((select public.sacco_records())) with check ((select public.sacco_records()))', t);
     execute format('create policy %1$s_write_del on public.%1$I for delete to authenticated using ((select public.is_admin()))', t);
   end loop;
@@ -2459,25 +2413,23 @@ create policy payment_requests_member_insert on public.payment_requests for inse
 create policy payment_requests_member_update on public.payment_requests for update to authenticated
   using (member_id = (select public.my_member_id()) and status = 'PENDING_VERIFICATION')
   with check (member_id = (select public.my_member_id()) and status = 'PENDING_VERIFICATION');
-create policy kyc_member_insert on public.kyc_submissions for insert to authenticated
-  with check (member_id = (select public.my_member_id()) and status = 'PENDING');
 create policy share_conversions_member_insert on public.share_conversions for insert to authenticated
   with check (member_id = (select public.my_member_id()) and status = 'PENDING');
 
 -- Applications: the applicant sees their own; staff with member tasks manage them
 create policy member_applications_read on public.member_applications for select to authenticated
-  using ((select public.kyc_desk()) or user_id = (select auth.uid()));
+  using ((select public.member_desk()) or user_id = (select auth.uid()));
 create policy member_applications_staff_insert on public.member_applications for insert to authenticated
-  with check ((select public.kyc_desk()));
+  with check ((select public.member_desk()));
 create policy member_applications_update on public.member_applications for update to authenticated
-  using ((select public.kyc_desk()) or user_id = (select auth.uid()))
-  with check ((select public.kyc_desk()) or user_id = (select auth.uid()));
+  using ((select public.member_desk()) or user_id = (select auth.uid()))
+  with check ((select public.member_desk()) or user_id = (select auth.uid()));
 create policy member_applications_admin_delete on public.member_applications for delete to authenticated
   using ((select public.is_admin()));
 
 create policy deleted_records_read on public.deleted_records for select to authenticated using ((select public.is_admin()));
 create policy next_of_kin_read on public.next_of_kin for select to authenticated
-  using ((not (select public.is_staff()) and owner = (select public.my_member_id())) or (select public.is_admin()) or (select public.kyc_desk()));
+  using ((not (select public.is_staff()) and owner = (select public.my_member_id())) or (select public.is_admin()) or (select public.member_desk()));
 
 -- Chat: a member sees and writes their own conversation; Secretary and Admin all of them;
 -- a person assigned "Send payment details" only the messages about orders
@@ -2560,7 +2512,7 @@ begin
   if not exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
     create publication supabase_realtime;
   end if;
-  foreach t in array array['profiles','members','member_applications','kyc_submissions','payment_requests','share_conversions','loans',
+  foreach t in array array['profiles','members','member_applications','payment_requests','share_conversions','loans',
     'transactions','investors','dividends','period_closes','sms_messages','audit_log','staff','task_assignments','app_settings',
     'mobile_money_payments','chat_messages','cattle','milk_logs','cow_milk_records','health_records','breeding_records','feed_inventory']
   loop
@@ -2682,7 +2634,7 @@ do $$
 declare t text; mails text[] := array['test.admin@diasporaconnectt.com','test.accountant@diasporaconnectt.com','test.secretary@diasporaconnectt.com',
   'test.board@diasporaconnectt.com','test.farm@diasporaconnectt.com','test.member@diasporaconnectt.com'];
 begin
-  foreach t in array array['chat_messages','payment_requests','share_conversions','kyc_submissions','loans','transactions','members'] loop
+  foreach t in array array['chat_messages','payment_requests','share_conversions','loans','transactions','members'] loop
     execute format('delete from public.%I where member_id = ''DC-TEST''', t);
   end loop;
   delete from public.staff where email = any(mails);

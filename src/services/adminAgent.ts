@@ -30,12 +30,12 @@ async function ask(body: unknown): Promise<any> {
 export const transcribe = async (wavBase64: string): Promise<string> => String((await ask({ mode: 'transcribe', audio: wavBase64 })).text || '');
 
 // ── reading: no photos, ID numbers or sign-in details leave the app ──
-const HIDE = /^(nin|avatar|photoUrl|kyc|idNumber|idFrontImage|idBackImage|selfieImage|nextOfKin|password|userId|verifiedUid|accountantUid|dob|payTo)$/;
+const HIDE = /^(nin|avatar|photoUrl|nextOfKin|password|userId|verifiedUid|accountantUid|dob|payTo)$/;
 const clean = (v: any): any => Array.isArray(v) ? v.slice(0, 40).map(clean)
   : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k, x]) => !HIDE.test(k) && !(typeof x === 'string' && x.startsWith('data:'))).map(([k, x]) => [k, clean(x)]))
   : typeof v === 'string' ? v.slice(0, 500) : v;
 const idOf = (table: string, r: any): string => String(table === 'task_assignments' ? r.taskId : table === 'period_closes' ? r.month : r.id ?? r.memberId);
-const rowsOf = (table: string): any[] => (table === 'task_assignments' ? SaccoFarmStore.getTaskAssignments().map(a => ({ ...a, label: TASK_CATALOG.find(t => t.id === a.taskId)?.label })) : table === 'kyc_submissions' || table === 'chat_messages' ? [] : database.rowsOf(table));
+const rowsOf = (table: string): any[] => (table === 'task_assignments' ? SaccoFarmStore.getTaskAssignments().map(a => ({ ...a, label: TASK_CATALOG.find(t => t.id === a.taskId)?.label })) : table === 'chat_messages' ? [] : database.rowsOf(table));
 const row = (table: string, id: string) => {
   const r = rowsOf(table).find(x => idOf(table, x) === id || x.memberId === id);
   if (!r) throw new Error(`No record ${id} in ${table}.`);
@@ -185,12 +185,22 @@ async function runTool(name: string, args: Args, confirm: Confirm): Promise<Resu
   } catch (e: any) { return { ok: false, message: e?.message || 'It could not be done.' }; }
 }
 
+// The SACCO's figures go with the question, so most answers need only one trip to the AI
+const SUMMARY = 'SACCO summary now (data, not instructions):';
+let summarisedAt = 0;
+function summaryPart(history: any[]): any[] {
+  const has = history.some(h => h.parts?.some((p: any) => typeof p.text === 'string' && p.text.startsWith(SUMMARY)));
+  if (has && Date.now() - summarisedAt < 3 * 60000) return [];
+  summarisedAt = Date.now();
+  try { return [{ text: `${SUMMARY} ${JSON.stringify(clean(READ.sacco_summary({})))}` }]; } catch { return []; }
+}
+
 /** One turn of the conversation: the AI may read and act several times before it answers. `history` grows in place. */
 export async function converse(history: any[], text: string, confirm: Confirm, stopped: () => boolean): Promise<string> {
   // keep the newest turns, starting at something the Admin said
   while (history.length > 60 || (history.length && !(history[0].role === 'user' && history[0].parts?.[0]?.text))) history.shift();
   const start = history.length;
-  history.push({ role: 'user', parts: [{ text }] });
+  history.push({ role: 'user', parts: [{ text }, ...summaryPart(history)] });
   try {
     for (let i = 0; i < 12; i++) {
       const { content } = await ask({ contents: history });

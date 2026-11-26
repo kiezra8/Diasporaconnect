@@ -9,7 +9,6 @@
 truncate table
   public.members,
   public.member_applications,
-  public.kyc_submissions,
   public.payment_requests,
   public.chat_messages,
   public.retired_member_nos,

@@ -140,37 +140,6 @@ export interface PettyCashTransaction {
   memberId?: string;   // member this entry belongs to (members see their own entries)
 }
 
-// ── Member KYC (Know Your Customer) self-verification ────────────────────────
-export type KycStatus = 'NOT_SUBMITTED' | 'PENDING' | 'VERIFIED' | 'REJECTED';
-
-export interface KycSubmission {
-  id: string;
-  memberId: string;
-  memberName: string;
-  idType: 'National ID' | 'Passport' | 'Driving Permit';
-  idNumber: string;
-  dateOfBirth: string;
-  nationality: string;
-  countryOfResidence: string;
-  address: string;
-  occupation: string;
-  sourceOfFunds: string;
-  nextOfKinName: string;
-  nextOfKinRelationship: string;
-  nextOfKinPhone: string;
-  idFrontImage: string;   // compressed JPEG data URL
-  idBackImage?: string;   // compressed JPEG data URL
-  selfieImage: string;    // compressed JPEG data URL
-  submittedAt: string;
-  status: Exclude<KycStatus, 'NOT_SUBMITTED'>;
-  reviewedBy?: string;
-  reviewedByRole?: string;   // Secretary / Admin
-  reviewedAt?: string;
-  rejectionReason?: string;
-  reviewingBy?: string;      // who has opened it for checking
-  reviewingRole?: string;
-}
-
 // ── Member payment requests (deposits & withdrawals) — maker / checker / approver ──
 export type PaymentPurpose = 'savings' | 'shares' | 'welfare' | 'project' | 'other';
 
@@ -296,13 +265,11 @@ export interface DividendDeclaration extends DividendParams {
 }
 
 // ── SMS alerts ───────────────────────────────────────────────────────────────
-export type SmsEvent = 'payment_received' | 'payment_approved' | 'payment_rejected' | 'kyc_verified' | 'kyc_rejected' | 'loan_repayment' | 'manual_income' | 'dividend_paid' | 'broadcast';
+export type SmsEvent = 'payment_received' | 'payment_approved' | 'payment_rejected' | 'loan_repayment' | 'manual_income' | 'dividend_paid' | 'broadcast';
 export const SMS_EVENT_LABELS: Record<SmsEvent, string> = {
   payment_received: 'Mobile-money payment received',
   payment_approved: 'Deposit / withdrawal approved',
   payment_rejected: 'Deposit / withdrawal rejected',
-  kyc_verified: 'KYC verified',
-  kyc_rejected: 'KYC rejected',
   loan_repayment: 'Loan repayment received',
   manual_income: 'Payment recorded by Accountant',
   dividend_paid: 'Dividend paid',
@@ -538,7 +505,6 @@ export const STORAGE_KEYS = {
   FEEDS: 'dc_farm_feeds_v2',
   LOANS: 'dc_sacco_loans_v2',
   SHARE_CONVERSIONS: 'dc_share_conversions_v2',
-  KYC: 'dc_member_kyc_v1',
   PAYMENT_REQUESTS: 'dc_member_payment_requests_v1',
   AUDIT: 'dc_audit_trail_v1',
   STAFF: 'dc_staff_directory_v1',
@@ -557,7 +523,7 @@ const DEFAULT_STAFF: StaffUser[] = [];
 const DEFAULT_SMS_SETTINGS: SmsSettings = {
   enabled: true,
   senderId: 'DIASPORA',
-  events: { payment_received: true, payment_approved: true, payment_rejected: true, kyc_verified: true, kyc_rejected: true, loan_repayment: true, manual_income: true, dividend_paid: true, broadcast: true },
+  events: { payment_received: true, payment_approved: true, payment_rejected: true, loan_repayment: true, manual_income: true, dividend_paid: true, broadcast: true },
 };
 
 // Who is acting right now (set by each portal on load) — stamped on audit entries
@@ -676,7 +642,7 @@ export const photoOfEmail = (email?: string): string => {
   return e ? SaccoFarmStore.getMembers().find(m => m.email.toLowerCase().trim() === e)?.avatar || '' : '';
 };
 
-// Strip big data URLs (KYC images) and cap size before writing audit details
+// Strip big data URLs (photos) and cap size before writing audit details
 function safeDetails(v: unknown): string {
   try {
     const s = JSON.stringify(v, (_k, val) => (typeof val === 'string' && val.startsWith('data:') ? '[image]' : val));
@@ -773,10 +739,9 @@ export const SaccoFarmStore = {
 
   /**
    * A membership application approved by the Admin becomes a member:
-   * next member number, and the KYC captured at sign-up is recorded as verified.
+   * next member number.
    */
   activateApplication: (app: any, approver: string): SaccoMember => {
-    const kyc = app.kyc || {};
     const member = SaccoFarmStore.addMember({
       memberId: '',
       name: app.fullName,
@@ -785,32 +750,13 @@ export const SaccoFarmStore = {
       shares: 0,
       adminFee: 50000,
       email: app.email,
-      nin: kyc.idNumber || '',
+      nin: '',
       joinDate: new Date().toISOString().split('T')[0],
       status: 'ACTIVE',
       avatar: app.photoUrl || undefined,
       jan: 0, feb: 0, mar: 0, apr: 0, may: 0, jun: 0,
       jul: 0, aug: 0, sep: 0, oct: 0, nov: 0, dec: 0
     } as any);
-    if (kyc.idNumber) {
-      const list = SaccoFarmStore.getKycSubmissions();
-      list.unshift({
-        id: `KYC-${app.id || Date.now().toString().slice(-6)}`,
-        memberId: member.memberId,
-        memberName: member.name,
-        idType: kyc.idType, idNumber: kyc.idNumber, dateOfBirth: kyc.dateOfBirth || app.dob || '',
-        nationality: kyc.nationality || '', countryOfResidence: kyc.countryOfResidence || '', address: kyc.address || '',
-        occupation: kyc.occupation || '', sourceOfFunds: kyc.sourceOfFunds || '',
-        nextOfKinName: kyc.nextOfKinName || '', nextOfKinRelationship: kyc.nextOfKinRelationship || '', nextOfKinPhone: kyc.nextOfKinPhone || '',
-        idFrontImage: kyc.idFrontImage || '', idBackImage: kyc.idBackImage, selfieImage: kyc.selfieImage || '',
-        submittedAt: app.submittedAt || nowStamp(),
-        status: 'VERIFIED',
-        reviewedBy: approver,
-        reviewedByRole: approver,
-        reviewedAt: nowStamp(),
-      });
-      setStored(STORAGE_KEYS.KYC, list);
-    }
     return member;
   },
 
@@ -1150,61 +1096,6 @@ export const SaccoFarmStore = {
     };
     setStored(STORAGE_KEYS.CHAT, [msg, ...SaccoFarmStore.getChat()]);
     return msg;
-  },
-
-  // ── KYC ───────────────────────────────────────────────────────────────────
-  getKycSubmissions: (): KycSubmission[] => getStored<KycSubmission[]>(STORAGE_KEYS.KYC, []),
-  saveKycSubmissions: (list: KycSubmission[]) => setStored(STORAGE_KEYS.KYC, list),
-
-  getLatestKyc: (memberId: string): KycSubmission | null => {
-    const list = SaccoFarmStore.getKycSubmissions().filter(k => k.memberId === memberId);
-    return list.length ? list[0] : null;
-  },
-
-  getKycStatus: (memberId: string): KycStatus => SaccoFarmStore.getLatestKyc(memberId)?.status || 'NOT_SUBMITTED',
-
-  submitKyc: (data: Omit<KycSubmission, 'id' | 'submittedAt' | 'status' | 'reviewedBy' | 'reviewedAt' | 'rejectionReason'>): { success: boolean; msg: string } => {
-    const current = SaccoFarmStore.getKycStatus(data.memberId);
-    if (current === 'PENDING') return { success: false, msg: 'Your KYC is already under review.' };
-    if (current === 'VERIFIED') return { success: false, msg: 'Your identity is already verified.' };
-    const list = SaccoFarmStore.getKycSubmissions();
-    list.unshift({ ...data, id: `KYC-${Date.now().toString().slice(-6)}`, submittedAt: nowStamp(), status: 'PENDING' });
-    try {
-      // written directly (not via setStored) so a storage-quota failure is reported to the member
-      localStorage.setItem(STORAGE_KEYS.KYC, JSON.stringify(list));
-      window.dispatchEvent(new Event('dc_storage_update'));
-    } catch {
-      return { success: false, msg: 'Could not save documents — the images are too large. Try smaller photos.' };
-    }
-    return { success: true, msg: 'KYC documents submitted. You will be notified once an officer reviews them.' };
-  },
-
-  /** A reviewer opens a submission: the member then sees who is checking it. */
-  startKycReview: (id: string, reviewer: string, role: string): void => {
-    const list = SaccoFarmStore.getKycSubmissions();
-    const k = list.find(x => x.id === id);
-    if (!k || k.status !== 'PENDING' || (k.reviewingBy === reviewer && k.reviewingRole === role)) return;
-    k.reviewingBy = reviewer;
-    k.reviewingRole = role;
-    SaccoFarmStore.saveKycSubmissions(list);
-  },
-
-  reviewKyc: (id: string, decision: 'VERIFIED' | 'REJECTED', reviewer: string, reason?: string, role?: string): boolean => {
-    const list = SaccoFarmStore.getKycSubmissions();
-    const k = list.find(x => x.id === id);
-    if (!k || k.status !== 'PENDING') return false;
-    k.status = decision;
-    k.reviewedBy = reviewer;
-    k.reviewedByRole = role;
-    k.reviewedAt = nowStamp();
-    if (decision === 'REJECTED') k.rejectionReason = reason || 'Documents could not be verified';
-    SaccoFarmStore.saveKycSubmissions(list);
-    // A verified identity updates the member record everyone reads
-    if (decision === 'VERIFIED') SaccoFarmStore.updateMember(k.memberId, { nin: k.idNumber });
-    SaccoFarmStore.queueSms(decision === 'VERIFIED' ? 'kyc_verified' : 'kyc_rejected', k.memberId, decision === 'VERIFIED'
-      ? 'Diaspora Connect: your identity (KYC) has been verified. Thank you.'
-      : `Diaspora Connect: your KYC could not be verified — ${k.rejectionReason}. Please resubmit in the Member Portal.`);
-    return true;
   },
 
   // ── Acting user & audit trail ─────────────────────────────────────────────
@@ -2481,9 +2372,6 @@ const AUDITED: Record<string, { entity: string; id?: (a: any[], r: any) => strin
   verifyPaymentRequest: { entity: 'PaymentRequest', id: (a) => a[0], describe: (a) => `Verified payment request ${a[0]}` },
   rejectPaymentRequest: { entity: 'PaymentRequest', id: (a) => a[0], describe: (a) => `Rejected payment request ${a[0]}: ${a[1] || ''}` },
   activateApplication: { entity: 'Member', id: (a) => a[0]?.id, describe: (a) => `Membership application ${a[0]?.id} for ${a[0]?.fullName} approved — member created` },
-  submitKyc: { entity: 'KYC', id: (a) => a[0]?.memberId, describe: (a) => `${a[0]?.memberName} submitted KYC (${a[0]?.idType})` },
-  startKycReview: { entity: 'KYC', id: (a) => a[0], describe: (a) => `KYC ${a[0]} opened for review by ${a[1]} (${a[2]})` },
-  reviewKyc: { entity: 'KYC', id: (a) => a[0], describe: (a) => `KYC ${a[0]} marked ${a[1]}${a[3] ? `: ${a[3]}` : ''}` },
   addInvestor: { entity: 'Investor', id: (_a, r) => r?.id, describe: (a) => `Added Money Maker investor ${a[0]?.name}` },
   recordInvestorPayment: { entity: 'Investor', id: (a) => a[0], describe: (a) => `Investor ${a[0]} paid ${ugxT(a[1])}` },
   addTransaction: { entity: 'Transaction', id: (_a, r) => r?.id, describe: (a) => `${a[0]?.type} ${ugxT(a[0]?.amount)} — ${a[0]?.category}` },
@@ -2523,14 +2411,13 @@ const AUDITED: Record<string, { entity: string; id?: (a: any[], r: any) => strin
   resetAll: { entity: 'System', describe: () => 'Reset all data to demo defaults' },
 };
 
-// Opening a KYC for review and a member submitting their own KYC are not decisions
-const NO_REASON = new Set(['startKycReview', 'submitKyc']);
+// Actions that need no reason
+const NO_REASON = new Set<string>();
 // Forms that already have a reason box
 const GIVEN_REASON: Record<string, (a: any[]) => string | undefined> = {
   rejectPaymentRequest: a => a[1],
   rejectShareConversionRequest: a => a[1],
   reopenPeriod: a => a[1],
-  reviewKyc: a => a[3],
   submitPaymentRequest: a => a[0]?.notes,
 };
 

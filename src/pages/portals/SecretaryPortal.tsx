@@ -53,7 +53,6 @@ export interface PendingMemberApplication {
   memberId?: string;
   dob?: string;
   gender?: string;
-  kyc?: any;
 }
 
 export default function SecretaryPortal() {

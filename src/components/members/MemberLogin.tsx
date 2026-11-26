@@ -32,7 +32,7 @@ export function LoginReady({ name, email, password, onClose }: { name: string; e
   );
 }
 
-/** For a member already in the records: gives them an email + password to sign in with (no KYC). */
+/** For a member already in the records: gives them an email + password to sign in with. */
 export default function GiveLogin({ member }: { member: SaccoMember }) {
   const [open, setOpen] = useState(false);
   const [email, setEmail] = useState(member.email || '');

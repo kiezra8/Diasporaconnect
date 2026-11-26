@@ -9,7 +9,6 @@ export interface SaccoSnapshot {
   generatedAt: string;
   members: {
     total: number; active: number; pending: number; suspended: number;
-    kycVerified: number; kycPending: number; kycMissing: number;
     noContributionThisMonth: number; noContributionNames: string[];
   };
   savings: { total: number; average: number; topMemberSharePct: number; topMemberName: string; thisMonth: number; lastMonth: number };
@@ -54,7 +53,6 @@ export function buildSaccoSnapshot(): SaccoSnapshot {
   const milk = SaccoFarmStore.getMilkLogs();
   const feeds = SaccoFarmStore.getFeedInventory();
   const fin = SaccoFarmStore.getFinancials();
-  const kyc = SaccoFarmStore.getKycSubmissions();
   const par = SaccoFarmStore.getShareParValue();
 
   const now = new Date();
@@ -62,12 +60,6 @@ export function buildSaccoSnapshot(): SaccoSnapshot {
   const monthKey = MONTH_KEYS[now.getMonth()];
   const prevMonthKey = MONTH_KEYS[(now.getMonth() + 11) % 12];
   const ym = todayStr.slice(0, 7);
-
-  // KYC — latest submission per member
-  const latestKyc = new Map<string, string>();
-  kyc.forEach(k => { if (!latestKyc.has(k.memberId)) latestKyc.set(k.memberId, k.status); });
-  const kycVerified = members.filter(m => latestKyc.get(m.memberId) === 'VERIFIED').length;
-  const kycPending = members.filter(m => latestKyc.get(m.memberId) === 'PENDING').length;
 
   const activeMembers = members.filter(m => m.status === 'ACTIVE');
   const noContribution = activeMembers.filter(m => !(Number(m[monthKey]) > 0));
@@ -112,7 +104,6 @@ export function buildSaccoSnapshot(): SaccoSnapshot {
       active: activeMembers.length,
       pending: members.filter(m => m.status === 'PENDING').length,
       suspended: members.filter(m => m.status === 'SUSPENDED').length,
-      kycVerified, kycPending, kycMissing: members.length - kycVerified - kycPending,
       noContributionThisMonth: noContribution.length,
       noContributionNames: noContribution.slice(0, 8).map(m => m.name),
     },
@@ -185,7 +176,7 @@ export function generateLocalReport(s: SaccoSnapshot): AdvisorReport {
       f.push(`${s.members.noContributionThisMonth} active member(s) have not saved this month${s.members.noContributionNames.length ? `: ${s.members.noContributionNames.join(', ')}` : ''}.`);
       recs.push({ priority: 'Medium', area: 'Member engagement', action: `Send savings reminders to the ${s.members.noContributionThisMonth} member(s) with no deposit this month; consider standing orders via mobile money.`, why: 'Regular monthly savings are the SACCO’s main funding source.' });
     }
-    sections.push({ area: 'Members & KYC', score: clamp(score), severity: sev(score), findings: f });
+    sections.push({ area: 'Members', score: clamp(score), severity: sev(score), findings: f });
   }
 
   // Savings & shares
@@ -264,7 +255,7 @@ export function generateLocalReport(s: SaccoSnapshot): AdvisorReport {
 }
 
 const REC_AREAS: Record<string, string[]> = {
-  'Members & KYC': ['Compliance', 'Member engagement'],
+  'Members': ['Compliance', 'Member engagement'],
   'Savings & Shares': ['Savings', 'Liquidity', 'Share capital'],
   'Loans & Credit': ['Credit risk', 'Liquidity', 'Loans'],
   'Finance & Cash': ['Cost control', 'Cash control'],
@@ -280,7 +271,7 @@ export function answerLocally(question: string, s: SaccoSnapshot, r: AdvisorRepo
     pick(/loan|credit|default|overdue|borrow/, 'Loans & Credit') ||
     pick(/milk|cow|dairy|herd|farm|feed|calf|sick|vet/, 'Farm & Dairy') ||
     pick(/share|saving|deposit|withdraw/, 'Savings & Shares') ||
-    pick(/kyc|member|identity|verify|compliance/, 'Members & KYC') ||
+    pick(/member|compliance/, 'Members') ||
     pick(/income|expense|cost|cash|bank|profit|surplus|money/, 'Finance & Cash') ||
     pick(/approv|pending|queue/, 'Approvals & Operations');
   if (!sec) {

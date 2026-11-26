@@ -11,7 +11,6 @@ export const KEYS = {
   FEEDS: 'dc_farm_feeds_v2',
   LOANS: 'dc_sacco_loans_v2',
   SHARE_CONVERSIONS: 'dc_share_conversions_v2',
-  KYC: 'dc_member_kyc_v1',
   PAYMENT_REQUESTS: 'dc_member_payment_requests_v1',
   STAFF: 'dc_staff_directory_v1',
   TASKS: 'dc_task_assignments_v1',
@@ -32,12 +31,11 @@ export const ADMIN_ONLY_KEYS = new Set<string>([KEYS.TASKS, KEYS.STAFF, KEYS.SHA
 export const WRITER_ROLES = new Set(['ADMIN', 'ACCOUNTANT', 'SECRETARY', 'FARM_WORKER']);
 
 /** Collections a member may add their own items to (merged server-side, never replaced). */
-export const MEMBER_WRITABLE = new Set<string>([KEYS.PAYMENT_REQUESTS, KEYS.KYC, KEYS.SHARE_CONVERSIONS, KEYS.MEMBERS]);
+export const MEMBER_WRITABLE = new Set<string>([KEYS.PAYMENT_REQUESTS, KEYS.SHARE_CONVERSIONS, KEYS.MEMBERS]);
 
 /** Status a member-created item must have — members can submit, never approve. */
 export const MEMBER_ALLOWED_STATUS: Record<string, string[]> = {
   [KEYS.PAYMENT_REQUESTS]: ['PENDING_VERIFICATION'],
-  [KEYS.KYC]: ['PENDING'],
   [KEYS.SHARE_CONVERSIONS]: ['PENDING'],
 };
 
@@ -46,6 +44,6 @@ export const MEMBER_PROFILE_FIELDS = ['name', 'phone', 'email', 'avatar'];
 
 /** Collections members can read, filtered to their own rows (others are hidden entirely). */
 export const MEMBER_READ_OWN = new Set<string>([
-  KEYS.MEMBERS, KEYS.LOANS, KEYS.PAYMENT_REQUESTS, KEYS.KYC, KEYS.SHARE_CONVERSIONS, KEYS.INVESTORS, KEYS.SMS_LOG, KEYS.TRANSACTIONS, KEYS.DIVIDENDS,
+  KEYS.MEMBERS, KEYS.LOANS, KEYS.PAYMENT_REQUESTS, KEYS.SHARE_CONVERSIONS, KEYS.INVESTORS, KEYS.SMS_LOG, KEYS.TRANSACTIONS, KEYS.DIVIDENDS,
 ]);
 export const MEMBER_READ_ALL = new Set<string>([KEYS.SHARE_PAR, KEYS.CATTLE, KEYS.MILK, KEYS.SMS_SETTINGS]);

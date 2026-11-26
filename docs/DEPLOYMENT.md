@@ -11,7 +11,7 @@
                                                └─▶ Anthropic (AI advisor)
 ```
 
-* **Supabase** is the one database. Every record type has its own table (members, applications, KYC,
+* **Supabase** is the one database. Every record type has its own table (members, applications,
   deposits/withdrawals, share conversions, loans, transactions, dividends, month closes, SMS, audit trail,
   staff, task assignments, settings, cattle, milk, health, breeding, feeds, mobile-money payments). Each row has
   a running number (`seq`). Supabase Auth handles sign-in.

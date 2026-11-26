@@ -49,15 +49,15 @@ begin
   values ('STF-ADMIN-' || left(md5(admin_email), 8), jsonb_build_object('id', 'STF-ADMIN-' || left(md5(admin_email), 8), 'email', admin_email, 'name', admin_name, 'role', 'ADMIN', 'active', true))
   on conflict (id) do update set data = excluded.data;
 
-  -- Admin, active, no KYC needed, not tied to a half-finished sign-up
+  -- Admin, active, not tied to a half-finished sign-up
   update public.profiles
-     set role = 'ADMIN', active = true, kyc_exempt = true, email = admin_email,
+     set role = 'ADMIN', active = true, email = admin_email,
          full_name = coalesce(nullif(full_name, ''), admin_name)
    where id = uid;
 end $$;
 
 -- Check: your email should appear here with role ADMIN and active true
-select email, full_name, role, active, kyc_exempt from public.profiles where role = 'ADMIN';
+select email, full_name, role, active from public.profiles where role = 'ADMIN';
 
 
 -- ════════════════════════════════════════════════════════════════════════════
@@ -77,16 +77,12 @@ select email, full_name, role, active, kyc_exempt from public.profiles where rol
 -- update public.profiles set role = 'MEMBER' where email = lower('person@example.com');   -- staff → member
 --  (or remove/deactivate them in Settings → Task Assignments)
 
--- ── 4. No KYC for someone (only possible here, never from the app) ─────────
--- update public.profiles set kyc_exempt = true  where email = lower('person@example.com');
--- update public.profiles set kyc_exempt = false where email = lower('person@example.com');
-
 -- ── 5. Two-step login ───────────────────────────────────────────────────────
 --  Lost phone: Authentication → Users → open the person → delete their MFA factor.
 --  They set it up again at their next sign-in.
 
 -- ── 6. See everyone's role ──────────────────────────────────────────────────
--- select seq as no, email, full_name, role, member_id, active, kyc_exempt from public.profiles order by role, email;
+-- select seq as no, email, full_name, role, member_id, active from public.profiles order by role, email;
 
 -- ── 7. Link a member record to a login (normally automatic by email) ───────
 -- update public.profiles set member_id = 'DC-001' where email = lower('member@example.com');

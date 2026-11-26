@@ -23,7 +23,7 @@ Each table has `id` (text), `seq` (running number), `data` (the full record, jso
 | `profiles` | own row; staff | own name/phone; Admin changes roles |
 | `members` | staff; the member's own row | staff; a member edits only name, phone, email, photo |
 | `member_applications` | staff; the applicant | via `submit_membership_application` (sign-up); staff approve |
-| `kyc_submissions`, `payment_requests`, `share_conversions` | staff; own rows | staff; a member submits new *pending* items for themselves |
+| `payment_requests`, `share_conversions` | staff; own rows | staff; a member submits new *pending* items for themselves |
 | `loans`, `transactions`, `investors` | staff; own rows | staff (not the Board) |
 | `dividends`, `period_closes`, `sms_messages` | staff | staff (not the Board) |
 | `cattle`, `milk_logs`, `cow_milk_records`, `health_records`, `breeding_records`, `feed_inventory` | everyone signed in | staff (not the Board) |
@@ -32,9 +32,8 @@ Each table has `id` (text), `seq` (running number), `data` (the full record, jso
 | `mobile_money_payments` | staff; own rows | the API only |
 
 ### `rpc submit_membership_application(p_user_id uuid, p_application jsonb) → text`
-Called right after `auth.signUp`. It refuses the application unless the personal details and every KYC item are
-present (ID type and number, date of birth, nationality, country of residence, address, occupation, source of
-funds, next of kin name, relationship and phone, ID front photo, selfie). Returns the application number
+Called right after `auth.signUp`. It refuses the application unless the personal details are present (full name,
+phone, date of birth, gender). The next of kin is checked and kept apart from the application. Returns the application number
 (`REG-0001` …). The password is never stored.
 
 When the Secretary and Admin both approve, the new member gets the next member number, and the applicant's login

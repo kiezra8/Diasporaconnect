@@ -9,7 +9,7 @@ import { SmsService } from './sms.service';
 export class NotificationsController {
   constructor(private sms: SmsService, private supabase: SupabaseService) {}
 
-  /** Staff portals send member alerts here (approvals, KYC, repayments, dividends, broadcasts). */
+  /** Staff portals send member alerts here (approvals, repayments, dividends, broadcasts). */
   @Post('sms')
   @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @Roles('ADMIN', 'ACCOUNTANT', 'SECRETARY')

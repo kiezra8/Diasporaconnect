@@ -62,12 +62,10 @@ the phone locked, and turn on two-step login for your email too.
 
 | How they would try | What stops it |
 |---|---|
-| Read other members' savings, loans, KYC or transactions | A member sees only rows with their own member number. Someone who signed up but isn't approved yet sees nothing at all: no staff list, no farm, no settings. |
+| Read other members' savings, loans or transactions | A member sees only rows with their own member number. Someone who signed up but isn't approved yet sees nothing at all: no staff list, no farm, no settings. |
 | Give themselves savings or shares | A member can change only their own name, phone, email and photo. Money fields are kept as they were. |
 | Submit an "already approved" deposit, or one in someone else's name | The database rewrites what members submit: their own member number and real name, status "pending", approval fields removed. Amounts must be above zero. |
-| Self-verify their KYC | It is saved as pending and the reviewer field is removed. |
 | Approve their own membership application | Applicants can change only their contact details; the Secretary and Admin approvals are refused. |
-| Sign up without KYC | The database refuses an application unless every KYC item is present, and the ID photo and selfie must be real images. |
 | File an application for someone else's account | Before signing in, only a brand-new, unconfirmed account can apply, and never one that is already a member or staff. |
 | Forge audit entries ("approved by Admin") | Every audit entry is stamped by the database with the user who really sent it. |
 | Send mobile-money PIN prompts to other people's phones | A member can only send a prompt to the phone number registered on their own account. |
@@ -82,7 +80,6 @@ prints a report, it would run with the Admin's access.
 | The database removes `<` and `>` from everything saved, so HTML can't be stored at all | `stamp_and_clean` trigger |
 | The website shows text as text (React) | built in |
 | The web server's Content-Security-Policy lets the browser run **only the site's own scripts**, and talk only to Supabase and the API. Report windows follow the same policy. | `docker/Caddyfile` |
-| The KYC viewer only shows real JPEG/PNG/WebP images | `ApplicationKycSummary.tsx` |
 | The site cannot be shown inside another site (stops clickjacking) | `X-Frame-Options: DENY`, `frame-ancestors 'none'` |
 
 ## 5. Reaching the database or the secret keys directly

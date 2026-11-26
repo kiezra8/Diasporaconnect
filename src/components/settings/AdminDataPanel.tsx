@@ -19,7 +19,6 @@ const SECTIONS: { table: string; label: string }[] = [
   { table: 'dividends', label: 'Dividends' },
   { table: 'period_closes', label: 'Month closes' },
   { table: 'chat_messages', label: 'Chat' },
-  { table: 'kyc_submissions', label: 'Old ID documents' },
   { table: 'sms_messages', label: 'SMS' },
   { table: 'staff', label: 'Staff' },
   { table: 'task_assignments', label: 'Tasks' },
@@ -37,7 +36,6 @@ const LOCKED_BY: Record<string, string[]> = {
   payment_requests: ['memberId', 'status', 'verifiedBy', 'verifiedAt', 'approvedBy', 'approvedAt', 'tid', 'tidAt', 'payTo', 'payToBy', 'payoutTid', 'payoutAt', 'payoutBy', 'receivedAt'],
   share_conversions: ['memberId', 'status', 'accountantApproved', 'accountantApprovedAt', 'accountantApprovedBy', 'adminApproved', 'adminApprovedAt', 'adminApprovedBy'],
   member_applications: ['memberId', 'status', 'secretaryApproved', 'adminApproved', 'submittedAt'],
-  kyc_submissions: ['memberId'],
   task_assignments: ['taskId'],
   period_closes: ['month'],
 };

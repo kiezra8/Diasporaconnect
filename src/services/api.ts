@@ -18,8 +18,6 @@ export interface UserSession {
   token: string;
   /** true when signed in with Supabase (shared database, mobile money, SMS, AI) */
   backend?: boolean;
-  /** set in Supabase only (profiles.kyc_exempt): this person does not go through KYC */
-  kycExempt?: boolean;
   /** signed in without internet: the database has not checked this sign-in yet */
   offline?: boolean;
   offlineSince?: number;
@@ -83,12 +81,6 @@ export interface MembershipApplication {
   photoUrl?: string;
   memberType?: string;
   nextOfKin?: { name: string; relationship: string; phone: string; email?: string; address?: string; photo?: string };
-  kyc?: {
-    idType: string; idNumber: string; dateOfBirth: string; nationality: string; countryOfResidence: string;
-    address: string; occupation: string; sourceOfFunds: string;
-    nextOfKinName: string; nextOfKinRelationship: string; nextOfKinPhone: string;
-    idFrontImage: string; idBackImage?: string; selfieImage: string;
-  };
 }
 
 const MFA_SETUP_KEY = 'dc_mfa_setup';
@@ -259,7 +251,6 @@ export const api = {
       memberNumber: profile.member_id || undefined,
       token,
       backend: true,
-      kycExempt: profile.kyc_exempt === true,
     };
     setSession(userSession);
     return { session: userSession, redirectTo: REDIRECT_BY_ROLE[profile.role] || '/member' };

@@ -25,7 +25,6 @@ const byId = (r: Row) => (r && (r.id ?? r.memberId)) || undefined;
 const TABLES: TableCfg[] = [
   { key: STORAGE_KEYS.MEMBERS, table: 'members', idOf: byId, order: 'asc' },
   { key: 'dc_member_registrations', table: 'member_applications', idOf: r => r?.id, order: 'desc', clean: ({ password, ...r }) => r },
-  { key: STORAGE_KEYS.KYC, table: 'kyc_submissions', idOf: r => r?.id, order: 'desc' },
   { key: STORAGE_KEYS.PAYMENT_REQUESTS, table: 'payment_requests', idOf: r => r?.id, order: 'desc' },
   { key: STORAGE_KEYS.CHAT, table: 'chat_messages', idOf: r => r?.id, order: 'desc', appendOnly: true, limit: 2000 },
   { key: STORAGE_KEYS.SHARE_CONVERSIONS, table: 'share_conversions', idOf: r => r?.id, order: 'desc' },
@@ -58,7 +57,7 @@ const WRITER_ROLES = ['ADMIN', 'ACCOUNTANT', 'SECRETARY', 'FARM_WORKER'];
 // The only lists a member's portal uses; members never download the rest
 const MEMBER_KEYS = new Set<string>([
   STORAGE_KEYS.MEMBERS, STORAGE_KEYS.TRANSACTIONS, STORAGE_KEYS.PAYMENT_REQUESTS,
-  STORAGE_KEYS.SHARE_CONVERSIONS, STORAGE_KEYS.KYC, STORAGE_KEYS.CHAT, STORAGE_KEYS.LOANS,
+  STORAGE_KEYS.SHARE_CONVERSIONS, STORAGE_KEYS.CHAT, STORAGE_KEYS.LOANS,
 ]);
 const isHidden = (cfg: TableCfg) => role === 'MEMBER' && !MEMBER_KEYS.has(cfg.key);
 
@@ -351,7 +350,7 @@ async function onRemoteChange(payload: any) {
   if (!id) return;
   let data = payload.new?.data;
   if (data === undefined) {
-    // very large records (e.g. KYC photos) arrive without their body — fetch it
+    // very large records (e.g. photos) arrive without their body — fetch it
     const { data: row } = await supabase.from(cfg.table).select('data').eq('id', id).maybeSingle();
     data = row?.data;
     if (data === undefined) return;
@@ -549,14 +548,14 @@ export const database = {
     if (active && meta.owner === uid) { if (!offline && needsReload) comeBack(); return; }
 
     // The role saved in this browser could have been edited; the database's record is the truth
-    const { data: profile, error: profileError } = offline ? { data: null, error: { message: 'no internet' } as any } : await supabase.from('profiles').select('role, member_id, active, full_name, email, kyc_exempt').eq('id', uid).maybeSingle();
+    const { data: profile, error: profileError } = offline ? { data: null, error: { message: 'no internet' } as any } : await supabase.from('profiles').select('role, member_id, active, full_name, email').eq('id', uid).maybeSingle();
     if (!profileError) {
       if (!profile || !profile.active || (profile.role === 'MEMBER' && !profile.member_id)) { clearSession(!!profile && !profile.active); return; }
       // staff sessions must have passed two-step login; members' too once they turned it on
       const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
       if (aal?.currentLevel !== 'aal2' && (profile.role !== 'MEMBER' || aal?.nextLevel === 'aal2')) { clearSession(); return; }
-      if (profile.role !== s.role || (profile.member_id || undefined) !== (s.memberNumber || undefined) || (profile.kyc_exempt === true) !== (s.kycExempt === true)) {
-        setSession({ ...s, role: profile.role, memberNumber: profile.member_id || undefined, kycExempt: profile.kyc_exempt === true });
+      if (profile.role !== s.role || (profile.member_id || undefined) !== (s.memberNumber || undefined)) {
+        setSession({ ...s, role: profile.role, memberNumber: profile.member_id || undefined });
         window.location.reload();
         return;
       }
