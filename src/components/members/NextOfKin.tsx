@@ -95,6 +95,19 @@ export function KinFields({ value, onChange, required, className }: { value: Kin
   );
 }
 
+// The last few next of kin opened on this device, so they show without internet
+const CACHE = 'dc_kin_cache';
+const cached = (owner: string): Kin | null | undefined => { try { const c = JSON.parse(localStorage.getItem(CACHE) || '{}'); return owner in c ? c[owner] : undefined; } catch { return undefined; } };
+const remember = (owner: string, kin: Kin | null) => {
+  try {
+    const c = JSON.parse(localStorage.getItem(CACHE) || '{}');
+    delete c[owner]; c[owner] = kin;
+    const keys = Object.keys(c);
+    keys.slice(0, Math.max(0, keys.length - 10)).forEach(k => delete c[k]);
+    localStorage.setItem(CACHE, JSON.stringify(c));
+  } catch { /* storage full: shown with internet only */ }
+};
+
 /** The next of kin of a member (or of an application, by its number). */
 export default function NextOfKin({ owner, editable = true, onNotify }: { owner: string; editable?: boolean; onNotify?: (m: string) => void }) {
   const [kin, setKin] = useState<Kin | null>(null);
@@ -102,11 +115,14 @@ export default function NextOfKin({ owner, editable = true, onNotify }: { owner:
   const [form, setForm] = useState<Kin | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [seePhoto, setSeePhoto] = useState(false);
 
   useEffect(() => {
     let on = true;
-    setState('loading'); setForm(null); setKin(null);
-    const load = () => database.nextOfKin(owner).then(k => { if (on) { setKin(k as Kin | null); setState('ready'); } }).catch(() => on && setState(s => (s === 'ready' ? s : 'failed')));
+    setSeePhoto(false);
+    const kept = cached(owner);
+    setForm(null); setKin(kept ?? null); setState(kept === undefined ? 'loading' : 'ready');
+    const load = () => database.nextOfKin(owner).then(k => { remember(owner, k as Kin | null); if (on) { setKin(k as Kin | null); setState('ready'); } }).catch(() => on && setState(s => (s === 'ready' ? s : 'failed')));
     if (owner) load();
     window.addEventListener('online', load);
     return () => { on = false; window.removeEventListener('online', load); };
@@ -122,7 +138,7 @@ export default function NextOfKin({ owner, editable = true, onNotify }: { owner:
     const r = await database.saveNextOfKin(owner, form, reason);
     setBusy(false);
     if (!r.success) return setError(r.msg);
-    setKin(form); setForm(null);
+    setKin(form); remember(owner, form); setForm(null);
     onNotify?.(r.msg);
   };
 
@@ -136,7 +152,12 @@ export default function NextOfKin({ owner, editable = true, onNotify }: { owner:
       {state === 'failed' && <p className="text-xs text-slate-500">Not available now.</p>}
       {state === 'ready' && !form && (kin ? (
         <div className="flex gap-4">
-          <KinPhoto src={kin.photo} />
+          {kin.photo && seePhoto
+            ? <button type="button" onClick={() => setSeePhoto(false)} aria-label="Hide photo" className="shrink-0"><KinPhoto src={kin.photo} /></button>
+            : <button type="button" disabled={!kin.photo} onClick={() => setSeePhoto(true)} aria-label="Show photo"
+                className="w-[105px] h-[135px] shrink-0 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 flex flex-col items-center justify-center gap-1 text-slate-400 enabled:hover:border-emerald-500 enabled:hover:text-emerald-600">
+                <UserRound className="w-8 h-8" />{kin.photo && <span className="text-[11px] font-bold">Show photo</span>}
+              </button>}
           <div className="text-xs space-y-1 min-w-0 text-slate-700 dark:text-slate-300">
             <p className="text-sm font-bold text-slate-900 dark:text-white break-words">{kin.name}</p>
             <p>{kin.relationship}</p><p className="font-mono">{kin.phone}</p>

@@ -6,6 +6,7 @@ import { applyTheme, getTheme } from '../../services/theme';
 import ChatPanel, { chatAccess } from '../../components/chat/ChatPanel';
 import ExchangeRates from '../../components/ExchangeRates';
 import MemberHistory from '../../components/members/MemberHistory';
+import MemberAvatar from '../../components/members/MemberAvatar';
 import ReasonHistory from '../../components/ReasonHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import { requireReason, SaccoFarmStore, photoOfEmail,
@@ -494,9 +495,10 @@ export default function AccountantPortal() {
                       <tr key={m.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30"><td className="p-3 text-slate-400 dark:text-slate-500 font-mono text-[11px]">{__n + 1}</td>
                         <td className="p-3 font-bold text-blue-700 dark:text-blue-400">{m.memberId}</td>
                         <td className="p-3 font-sans">
+                          <span className="inline-flex items-center gap-2"><MemberAvatar name={m.name} photo={m.avatar} className="w-7 h-7 rounded-lg text-[10px]" />
                           <span className="font-bold text-slate-900 dark:text-white hover:text-emerald-600 dark:hover:text-emerald-700 dark:text-emerald-400 cursor-pointer transition">
                             {m.name}
-                          </span>
+                          </span></span>
                         </td>
                         <td className="p-3 text-right text-emerald-700 dark:text-emerald-400 font-bold">{(m.savings || 0).toLocaleString()}</td>
                         <td className="p-3 text-right text-slate-900 dark:text-white font-bold">{m.shares || 0}</td>
@@ -1080,9 +1082,7 @@ export default function AccountantPortal() {
           <div className="bg-white dark:bg-slate-900 border-2 border-emerald-500/50 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl text-slate-900 dark:text-white animate-scale-up" onClick={e => e.stopPropagation()}>
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-emerald-600 text-white font-black flex items-center justify-center">
-                  {selectedMember.name.slice(0, 2).toUpperCase()}
-                </div>
+                <MemberAvatar name={selectedMember.name} photo={selectedMember.avatar} className="w-14 h-14 rounded-2xl text-base" />
                 <div>
                   <h3 className="text-base font-black">{selectedMember.name}</h3>
                   <p className="text-xs text-emerald-600 dark:text-emerald-400 font-mono font-bold">{selectedMember.memberId}  -  {selectedMember.category}</p>

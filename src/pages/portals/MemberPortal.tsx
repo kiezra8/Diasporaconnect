@@ -892,6 +892,8 @@ export default function MemberPortal() {
                 </div>
               </div>
 
+              {session?.role === 'MEMBER' && currentMember.memberId && <NextOfKin owner={currentMember.memberId} onNotify={notify} />}
+
               {/* 3 Financial Balances - Minimal Rectangular Cards with Green Borders */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
                 {/* 1. Saving Balance */}

@@ -631,7 +631,7 @@ export const database = {
       const known = meta.rows[cfg.key] || {};
       if (Array.isArray(list) && list.some(r => { const id = cfg.idOf(r); return id && known[id] !== hashOf(r); })) return false;
     }
-    [...TABLES.map(t => t.key), ...Object.keys(SETTINGS), 'dc_member_photos', META_KEY].forEach(k => localStorage.removeItem(k));
+    [...TABLES.map(t => t.key), ...Object.keys(SETTINGS), 'dc_member_photos', 'dc_kin_cache', META_KEY].forEach(k => localStorage.removeItem(k));
     meta = { owner: '', rows: {}, settings: {} };
     return true;
   },

@@ -7,6 +7,7 @@ import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
 import ExchangeRates from '../../components/ExchangeRates';
 import OtherSelect from '../../components/OtherSelect';
 import MoneyEdit from '../../components/members/MoneyEdit';
+import MemberAvatar from '../../components/members/MemberAvatar';
 import NextOfKin, { EMPTY_KIN, KinFields, kinProblem, noKin } from '../../components/members/NextOfKin';
 import { database as kinDb } from '../../services/database';
 import MemberHistory from '../../components/members/MemberHistory';
@@ -450,7 +451,7 @@ export default function SecretaryPortal() {
                       {filteredMembers.map((m, __n) => (
                         <tr key={m.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30"><td className="py-3 px-4 text-slate-400 dark:text-slate-500 font-mono text-[11px]">{__n + 1}</td>
                           <td className="py-3 px-4 text-emerald-700 dark:text-emerald-400 font-mono font-bold">{m.memberId}</td>
-                          <td className="py-3 px-4 font-semibold"><button onClick={() => { setSelectedMember(m); setShowMemberModal(true); }} className="font-bold text-slate-900 dark:text-white hover:text-emerald-600 dark:hover:text-emerald-700 dark:text-emerald-400 underline-offset-2 hover:underline cursor-pointer text-left">{m.name}</button></td>
+                          <td className="py-3 px-4 font-semibold"><span className="inline-flex items-center gap-2"><MemberAvatar name={m.name} photo={m.avatar} className="w-7 h-7 rounded-lg text-[10px]" /><button onClick={() => { setSelectedMember(m); setShowMemberModal(true); }} className="font-bold text-slate-900 dark:text-white hover:text-emerald-600 dark:hover:text-emerald-700 dark:text-emerald-400 underline-offset-2 hover:underline cursor-pointer text-left">{m.name}</button></span></td>
                           <td className="py-3 px-4 text-slate-600 dark:text-slate-300 font-mono">{m.phone}</td>
                           <td className="py-3 px-4 text-slate-500 dark:text-slate-400 max-w-[160px] truncate">{m.email || 'N/A'}</td>
                           <td className="py-3 px-4 text-slate-600 dark:text-slate-300 max-w-[140px] truncate">{m.category}</td>
@@ -634,9 +635,7 @@ export default function SecretaryPortal() {
           <div className="bg-white dark:bg-slate-900 border-2 border-emerald-500/50 rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl text-slate-900 dark:text-white animate-scale-up" onClick={e => e.stopPropagation()}>
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-emerald-600 text-white font-black flex items-center justify-center">
-                  {selectedMember.name.slice(0, 2).toUpperCase()}
-                </div>
+                <MemberAvatar name={selectedMember.name} photo={selectedMember.avatar} className="w-14 h-14 rounded-2xl text-base" />
                 <div>
                   <h3 className="text-base font-black">{selectedMember.name}</h3>
                   <p className="text-xs text-emerald-600 dark:text-emerald-400 font-mono font-bold">{selectedMember.memberId}  -  {selectedMember.category}</p>
