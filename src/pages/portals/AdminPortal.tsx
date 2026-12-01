@@ -4,6 +4,7 @@ import { getSession, clearSession, api } from '../../services/api';
 import AccessDenied from '../../components/AccessDenied';
 import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
 import ChatAlert from '../../components/chat/ChatAlert';
+import DeleteMember from '../../components/members/DeleteMember';
 import ExchangeRates from '../../components/ExchangeRates';
 import OtherSelect from '../../components/OtherSelect';
 import GiveLogin, { PasswordField, LoginReady } from '../../components/members/MemberLogin';
@@ -1973,6 +1974,7 @@ export default function AdminPortal() {
                               ) : (
                                 <button onClick={() => handleReactivateMember(m)} className="px-2 py-1 rounded-lg bg-emerald-900/30 hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-400 font-bold text-[10px]">ACTIVATE</button>
                               )}
+                              <DeleteMember member={m} small onDone={notify} />
                             </div>
                           </td>
                         </tr>
@@ -3929,7 +3931,8 @@ Reason:`, 'Member photo');
                   <div className="mt-1.5"><GiveLogin key={selectedMember.memberId} member={selectedMember} /></div>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <DeleteMember member={selectedMember} small onDone={msg => { setShowMemberModal(false); notify(msg); }} />
                 <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${
                   selectedMember.status === 'ACTIVE' ? 'bg-emerald-500/15 text-emerald-500' : 'bg-rose-500/15 text-rose-500'
                 }`}>{selectedMember.status}</span>
