@@ -3,6 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { getSession, setSession, clearSession, api } from '../../services/api';
 import { applyTheme, getTheme } from '../../services/theme';
 import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
+import ChatAlert from '../../components/chat/ChatAlert';
 import TwoStepCard from '../../components/settings/TwoStepCard';
 import ExchangeRates from '../../components/ExchangeRates';
 import DeleteAccount from '../../components/members/DeleteAccount';
@@ -805,6 +806,8 @@ export default function MemberPortal() {
             {isDark ? <Sun className="w-4 h-4 text-emerald-400" /> : <Moon className="w-4 h-4 text-slate-700" />}
           </button>
         </header>
+
+        {session?.role === 'MEMBER' && currentMember.memberId && <ChatAlert memberId={currentMember.memberId} onOpen={() => setActiveTab('chat')} />}
 
         {/* Notification Toast */}
         {showNotification && (

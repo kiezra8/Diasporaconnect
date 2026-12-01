@@ -34,6 +34,8 @@ self.addEventListener('fetch',e=>{const q=e.request,u=new URL(q.url);
 if(q.method!=='GET'||u.origin!==location.origin||q.headers.has('range')||/\\.(mp4|webm)$/.test(u.pathname)||u.pathname==='/sw.js')return;
 if(q.mode==='navigate'){e.respondWith(page(q));return}
 if(/^\\/(assets|images)\\//.test(u.pathname)||u.pathname==='/favicon.ico')e.respondWith(file(q,u.pathname))});
+self.addEventListener('notificationclick',e=>{e.notification.close();const url=(e.notification.data&&e.notification.data.url)||'/';const id=new URL(url,location.origin).searchParams.get('chat')||'';
+e.waitUntil(self.clients.matchAll({type:'window',includeUncontrolled:true}).then(list=>{const c=list.find(w=>new URL(w.url).origin===location.origin);if(c){c.postMessage({type:'dc-open-chat',memberId:id});return c.focus()}return self.clients.openWindow(url)}))});
 async function page(q){try{const r=await Promise.race([fetch(q),new Promise((_,n)=>setTimeout(()=>n(new Error('slow')),6000))]);if(r.ok&&/text\\/html/.test(r.headers.get('content-type')||'')&&!r.redirected){const c=await caches.open(CACHE);c.put('/index.html',r.clone())}return r}catch(err){const hit=await caches.match('/index.html');return hit||fetch(q)}}
 async function file(q,path){const hit=await caches.match(path);if(hit)return hit;const r=await fetch(q);if(ok(path,r)&&r.status===200&&Number(r.headers.get('content-length')||0)<1500000){const c=await caches.open(CACHE);c.put(path,r.clone()).catch(()=>{})}return r}
 `

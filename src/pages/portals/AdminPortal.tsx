@@ -3,6 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { getSession, clearSession, api } from '../../services/api';
 import AccessDenied from '../../components/AccessDenied';
 import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
+import ChatAlert from '../../components/chat/ChatAlert';
 import ExchangeRates from '../../components/ExchangeRates';
 import OtherSelect from '../../components/OtherSelect';
 import GiveLogin, { PasswordField, LoginReady } from '../../components/members/MemberLogin';
@@ -204,6 +205,8 @@ export default function AdminPortal() {
   const [memberApps, setMemberApps] = useState<any[]>([]);
 
   const chatUnread = useChatUnread();
+  // the conversation to open from a chat alert
+  const [chatOpen, setChatOpen] = useState(() => ({ id: new URLSearchParams(window.location.search).get('chat') || '', n: 0 }));
   const [newMemberPassword, setNewMemberPassword] = useState('');
   const [newMemberBusy, setNewMemberBusy] = useState(false);
   const [newMemberError, setNewMemberError] = useState('');
@@ -1662,6 +1665,8 @@ export default function AdminPortal() {
             </button>
           </div>
         </header>
+
+        <ChatAlert onOpen={id => { setChatOpen(c => ({ id, n: c.n + 1 })); setActiveTab('chat'); }} />
 
         {/* Notification */}
         {notification && (
@@ -3368,7 +3373,7 @@ export default function AdminPortal() {
 
           {/* ── CHAT & MESSAGING ────────────────────────────────────────── */}
           {activeTab === 'data' && <AdminDataPanel onNotify={notify} />}
-          {activeTab === 'chat' && <ChatPanel />}
+          {activeTab === 'chat' && <ChatPanel key={chatOpen.n} open={chatOpen.id} />}
 
         </main>
       </div>

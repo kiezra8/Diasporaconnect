@@ -28,6 +28,16 @@ export function chatAccess(): 'desk' | 'orders' | null {
   return null;
 }
 
+/** The conversation on screen now (`MEMBER:DC…` or `STAFF:DC…`), so its messages need no pop-up. */
+export let openThread = '';
+
+/** Not yet seen by this side (member, or the SACCO office). */
+export const isUnread = (m: ChatMessage, side: 'MEMBER' | 'STAFF') =>
+  (side === 'MEMBER' ? m.from !== 'MEMBER' : m.from === 'MEMBER') && m.at > (readMarks()[`${side}:${m.memberId}`] || '');
+
+/** Short text for a message: its words, or what it is. */
+export const chatPreview = (m?: ChatMessage) => !m ? 'Start a conversation' : m.kind === 'text' ? (m.text || '') : ({ image: 'Photo', voice: 'Voice note', order: 'New order', payment_details: 'Payment details sent', tid: `TID ${m.text}`, payout: 'Withdrawal paid', received: 'Money received', status: 'Order updated' } as Record<string, string>)[m.kind];
+
 const unreadIn = (list: ChatMessage[], memberId: string, side: 'MEMBER' | 'STAFF') => {
   const mark = readMarks()[`${side}:${memberId}`] || '';
   return list.filter(m => m.memberId === memberId && m.at > mark && (side === 'MEMBER' ? m.from !== 'MEMBER' : m.from === 'MEMBER')).length;
@@ -122,6 +132,7 @@ function Thread({ memberId, side, access, messages, onBack, title }: ThreadProps
   }, [list.length, memberId]);
 
   useEffect(() => () => { const r = recorder.current; if (r) { r.keep = false; stopRecording(false); } }, []);
+  useEffect(() => { openThread = `${side}:${memberId}`; return () => { if (openThread === `${side}:${memberId}`) openThread = ''; }; }, [side, memberId]);
 
   const send = (kind: ChatMessage['kind'], extra: Partial<ChatMessage>) =>
     SaccoFarmStore.addChat({ memberId, from, kind, requestId, ...extra } as any);
@@ -299,10 +310,10 @@ function Thread({ memberId, side, access, messages, onBack, title }: ThreadProps
   );
 }
 
-/** memberId given = that member's own chat; otherwise the staff inbox. */
-export default function ChatPanel({ memberId }: { memberId?: string }) {
+/** memberId given = that member's own chat; otherwise the staff inbox (`open` = the conversation to show first). */
+export default function ChatPanel({ memberId, open }: { memberId?: string; open?: string }) {
   const [messages, setMessages] = useState<ChatMessage[]>(() => SaccoFarmStore.getChat());
-  const [selected, setSelected] = useState('');
+  const [selected, setSelected] = useState(open || '');
   const [q, setQ] = useState('');
   const [, refresh] = useState(0);
 
@@ -326,7 +337,7 @@ export default function ChatPanel({ memberId }: { memberId?: string }) {
   const ids = [...last.keys()].sort((a, b) => last.get(b)!.at.localeCompare(last.get(a)!.at));
   if (term && access === 'desk') members.forEach(m => { if (!last.has(m.memberId)) ids.push(m.memberId); });
   const shown = ids.filter(id => !term || `${nameOf(id)} ${id}`.toLowerCase().includes(term)).slice(0, 200);
-  const preview = (m?: ChatMessage) => !m ? 'Start a conversation' : m.kind === 'text' ? m.text : ({ image: 'Photo', voice: 'Voice note', order: 'New order', payment_details: 'Payment details sent', tid: `TID ${m.text}`, payout: 'Withdrawal paid', received: 'Money received', status: 'Order updated' } as Record<string, string>)[m.kind];
+  const preview = chatPreview;
 
   return (
     <div className={`${card} grid md:grid-cols-[18rem_1fr]`}>
