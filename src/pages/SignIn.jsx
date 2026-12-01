@@ -73,7 +73,7 @@ export default function SignIn() {
   // what a sign-in (password or Google) still needs
   async function handleAuthError(err) {
       if (err instanceof AuthFlowError) {
-        if (err.code === 'EMAIL_NOT_CONFIRMED') { setMode('verify'); setErrorMessage(err.message); }
+        if (err.code === 'EMAIL_NOT_CONFIRMED') setErrorMessage('Your application is waiting for the SACCO to approve it. You can sign in once you are approved.');
         else if (err.code === 'APPLICATION_PENDING') { setActiveRegApp(err.extra.application); setMode('pending_approval'); }
         else if (err.code === 'APPLICATION_REJECTED') setErrorMessage(err.message);
         else if (err.code === 'MFA_REQUIRED') { setMfaFactorId(err.extra.factorId); setMfaCode(''); setMode('mfa_verify'); }
@@ -209,6 +209,7 @@ export default function SignIn() {
               <button type="button" onClick={() => navigate('/signup/details')}
                 className="font-bold text-emerald-600 dark:text-emerald-400 hover:underline">Sign Up</button>
             </div>
+            <p className="text-center text-[11px]"><a href="https://diasporaconnectt.com/privacy.html" target="_blank" rel="noopener noreferrer" className="text-slate-400 hover:underline">Privacy policy</a></p>
           </form>
         )}
 

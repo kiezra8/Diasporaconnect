@@ -6,7 +6,8 @@ const env = (k: string) => (globalThis as any).Deno.env.get(k) || '';
 const MODELS = ['gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
 const MAX_BODY = 5_000_000;
 
-const ORIGINS = /^https:\/\/(www\.)?diasporaconnectt\.com$|^http:\/\/localhost:\d+$/;
+// the website, and the phone apps (Android: https://localhost, iPhone: capacitor://localhost)
+const ORIGINS = /^https:\/\/(www\.)?diasporaconnectt\.com$|^http:\/\/localhost:\d+$|^https:\/\/localhost$|^capacitor:\/\/localhost$/;
 const headers = (req: Request) => {
   const origin = req.headers.get('origin') || '';
   return {

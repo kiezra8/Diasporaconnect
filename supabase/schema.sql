@@ -1907,6 +1907,55 @@ begin
   return app_id;
 end $$;
 
+-- Sign-up without an email code (for now): the login is made here, unconfirmed, and the Admin's approval confirms it.
+-- The Admin is warned to check by phone that the person really owns the email.
+create table if not exists public.signup_attempts (ip text not null, at timestamptz not null default now());
+create index if not exists signup_attempts_idx on public.signup_attempts (ip, at);
+alter table public.signup_attempts enable row level security;
+create or replace function public.apply_without_email(p_email text, p_password text, p_application jsonb) returns text
+language plpgsql security definer set search_path = public, extensions as $$
+declare
+  e text := lower(trim(coalesce(p_email, ''))); pw text := coalesce(p_password, ''); u record; uid uuid; app_id text;
+  h json := coalesce(nullif(current_setting('request.headers', true), ''), '{}')::json;
+  caller text := left(coalesce(nullif(h->>'cf-connecting-ip', ''), nullif(trim(split_part(coalesce(h->>'x-forwarded-for', ''), ',', 1)), ''), 'unknown'), 100);
+begin
+  if e !~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$' then raise exception 'Enter a valid email address.'; end if;
+  if length(pw) < 10 or octet_length(pw) > 72 or pw !~ '[A-Za-z]' or pw !~ '[0-9]' then raise exception 'Use at least 10 characters, with letters and numbers.'; end if;
+  if lower(coalesce(p_application->>'email', '')) <> e then raise exception 'The application email does not match.'; end if;
+  perform pg_advisory_xact_lock(hashtext('signup:' || e));
+  delete from public.signup_attempts where at < now() - interval '1 day';
+  if (select count(*) from public.signup_attempts where ip = caller and at > now() - interval '1 hour') >= 10
+     or (select count(*) from public.signup_attempts where at > now() - interval '1 hour') >= 150 then
+    raise exception 'Too many applications right now. Please try again in an hour.';
+  end if;
+  insert into public.signup_attempts (ip) values (caller);
+  if exists (select 1 from public.staff where lower(trim(email)) = e) then raise exception 'This email belongs to SACCO staff. Ask the Admin for your login.'; end if;
+  select id, email_confirmed_at, last_sign_in_at into u from auth.users where lower(email) = e;
+  if found then
+    if u.email_confirmed_at is not null or u.last_sign_in_at is not null then raise exception 'An account with this email already exists. Sign in instead.'; end if;
+    if exists (select 1 from public.member_applications where user_id = u.id and status <> 'REJECTED') then raise exception 'Your application was already sent. The SACCO will contact you.'; end if;
+    delete from auth.users where id = u.id;   -- an earlier sign-up that never finished
+  end if;
+  uid := gen_random_uuid();
+  insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+    created_at, updated_at, confirmation_token, recovery_token, email_change, email_change_token_new)
+  values ('00000000-0000-0000-0000-000000000000', uid, 'authenticated', 'authenticated', e, crypt(pw, gen_salt('bf', 10)), null,
+    '{"provider":"email","providers":["email"]}', jsonb_build_object('full_name', left(coalesce(p_application->>'fullName', ''), 120), 'phone', left(coalesce(p_application->>'phone', ''), 40)),
+    now(), now(), '', '', '', '');
+  insert into auth.identities (id, user_id, provider_id, provider, identity_data, created_at, updated_at)
+  values (gen_random_uuid(), uid, uid::text, 'email', jsonb_build_object('sub', uid::text, 'email', e, 'email_verified', false), now(), now());
+  app_id := public.submit_membership_application(uid, p_application);
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.member_applications set data = data || '{"emailUnconfirmed": true}'::jsonb where id = app_id;
+  perform set_config('app.bypass_guard', 'off', true);
+  return app_id;
+end $$;
+
+-- Members approved before this rule whose email code never arrived can sign in now
+update auth.users u set email_confirmed_at = now()
+ where u.email_confirmed_at is null
+   and exists (select 1 from public.member_applications a where a.user_id = u.id and a.status = 'APPROVED' and coalesce(a.admin_approved, false));
+
 -- ── Next of kin: kept apart from the member lists (photo), one per member; an applicant's is kept under the application number until approval ──
 create table if not exists public.next_of_kin (
   owner      text primary key,
@@ -2078,6 +2127,37 @@ begin
   return true;
 end $$;
 
+-- A member deletes their own account (required by Google Play and the App Store).
+-- The login, photo, next of kin and any unfinished application go; savings, shares, loans and the ledger stay,
+-- because the SACCO must keep financial records. The Admin is told in the member's chat.
+create or replace function public.delete_my_account(p_reason text) returns text
+language plpgsql security definer set search_path = public as $$
+declare p record; why text := left(trim(coalesce(p_reason, '')), 300); aid text := 'AUD-' || replace(gen_random_uuid()::text, '-', '');
+begin
+  if auth.uid() is null then raise exception 'Sign in first.'; end if;
+  select * into p from public.profiles where id = auth.uid();
+  if not found then raise exception 'Account not found.'; end if;
+  if p.role <> 'MEMBER' then raise exception 'Staff logins are removed by the Admin.'; end if;
+  perform set_config('app.bypass_guard', 'on', true);
+  if p.member_id is not null then
+    insert into public.chat_messages (id, data) values ('CHT-DEL-' || replace(auth.uid()::text, '-', ''), jsonb_build_object(
+      'id', 'CHT-DEL-' || replace(auth.uid()::text, '-', ''), 'memberId', p.member_id, 'from', 'MEMBER', 'senderName', coalesce(nullif(p.full_name, ''), p.email),
+      'kind', 'text', 'text', 'I deleted my account in the app.' || case when why <> '' then ' Reason: ' || why else '' end
+        || ' My login, photo and next of kin are removed. Please remove the rest of my personal details when the SACCO no longer has to keep them.',
+      'at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))) on conflict (id) do nothing;
+    update public.members set data = (data - 'avatar' - 'loginAllowed') where member_id = p.member_id;
+    delete from public.next_of_kin where owner = p.member_id;
+  end if;
+  delete from public.next_of_kin where owner in (select id from public.member_applications where user_id = auth.uid() and status <> 'APPROVED');
+  delete from public.member_applications where user_id = auth.uid() and status <> 'APPROVED';
+  insert into public.audit_log (id, data) values (aid, jsonb_build_object('id', aid, 'at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'action', 'deleteMyAccount', 'entity', 'Member', 'entityId', coalesce(p.member_id, p.email), 'reason', coalesce(nullif(why, ''), 'Deleted by the member'),
+    'summary', 'Deleted their own account: ' || coalesce(p.member_id, p.email)));
+  perform set_config('app.bypass_guard', 'off', true);
+  delete from auth.users where id = auth.uid();
+  return 'Your account is deleted.';
+end $$;
+
 -- Connects an approved applicant's login to their member record, making the record if it was never saved.
 -- Runs at approval and at sign-in, so an approval that was only half saved repairs itself.
 create or replace function public.link_applicant(p_user uuid) returns text
@@ -2135,6 +2215,8 @@ begin
   if a.status <> 'PENDING_APPROVAL' then raise exception 'This application is already finished.'; end if;
   if a.user_id = auth.uid() then raise exception 'You cannot approve your own application.'; end if;
   if a.user_id is null then raise exception 'This login was deleted. Add the person as a member, then give them a login.'; end if;
+  -- the Admin's approval also confirms the email (sign-up sends no email code for now)
+  update auth.users set email_confirmed_at = now() where id = a.user_id and email_confirmed_at is null;
   perform set_config('app.bypass_guard', 'on', true);
   update public.member_applications set data = data || jsonb_build_object('status', 'APPROVED', 'adminApproved', true, 'adminReason', left(why, 300)) where id = p_id;
   perform set_config('app.bypass_guard', 'off', true);
@@ -2479,6 +2561,11 @@ revoke all on function public.save_next_of_kin(text, jsonb, text) from public, a
 grant execute on function public.save_next_of_kin(text, jsonb, text) to authenticated;
 revoke all on function public.ai_use() from public, anon;
 grant execute on function public.ai_use() to authenticated;
+revoke all on public.signup_attempts from anon, authenticated;
+revoke all on function public.apply_without_email(text, text, jsonb) from public;
+grant execute on function public.apply_without_email(text, text, jsonb) to anon, authenticated;
+revoke all on function public.delete_my_account(text) from public, anon;
+grant execute on function public.delete_my_account(text) to authenticated;
 revoke insert, update, delete on public.deleted_records from authenticated;
 revoke all on public.deleted_records from anon;
 revoke all on function public.keep_deleted() from public, anon, authenticated;

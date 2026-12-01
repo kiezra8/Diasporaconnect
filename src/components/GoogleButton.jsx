@@ -1,7 +1,13 @@
 import React, { useState } from 'react';
 import { api } from '../services/api';
+import { isNativeApp } from '../services/native';
 
-export default function GoogleButton({ onError, className = 'py-2.5 rounded-xl' }) {
+// Google does not allow its sign-in inside apps: the phone apps use email and password
+export default function GoogleButton(props) {
+  return isNativeApp ? null : <Google {...props} />;
+}
+
+function Google({ onError, className = 'py-2.5 rounded-xl' }) {
   const [busy, setBusy] = useState(false);
   const go = async () => {
     setBusy(true);

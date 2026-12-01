@@ -5,6 +5,7 @@ import { applyTheme, getTheme } from '../../services/theme';
 import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
 import TwoStepCard from '../../components/settings/TwoStepCard';
 import ExchangeRates from '../../components/ExchangeRates';
+import DeleteAccount from '../../components/members/DeleteAccount';
 import NextOfKin, { PhotoPicker, profilePhoto } from '../../components/members/NextOfKin';
 import MemberHistory, { HistoryRow } from '../../components/members/MemberHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
@@ -1707,6 +1708,7 @@ export default function MemberPortal() {
               </form>
             </div>
           )}
+          {activeTab === 'settings' && session?.role === 'MEMBER' && <DeleteAccount />}
 
         </main>
       </div>

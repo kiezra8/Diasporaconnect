@@ -3119,6 +3119,12 @@ export default function AdminPortal() {
                               )}
 
                               {(app as any).team && <p className="text-xs font-bold text-blue-600 dark:text-blue-400">Staff, board or founding member</p>}
+                              {app.status === 'PENDING_APPROVAL' && (app as any).emailUnconfirmed && (
+                                <p className="text-xs font-semibold text-amber-700 dark:text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-xl p-2.5">
+                                  Email not checked by a code. Call {app.phone || 'the applicant'} to make sure this is really them and that {app.email} is theirs. Approving confirms the email.
+                                  {(() => { const m = members.find(x => (x.email || '').toLowerCase().trim() === (app.email || '').toLowerCase().trim()); return m ? ` This email is on ${m.name} (${m.memberId}): approving gives this person that member's records.` : ''; })()}
+                                </p>
+                              )}
                               {app.status === 'PENDING_APPROVAL' && !(app as any).team && <NextOfKin owner={app.id} onNotify={notify} />}
                               {/* Dual status badges */}
                               <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">

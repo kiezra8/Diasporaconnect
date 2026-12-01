@@ -2,6 +2,7 @@
  * Diaspora Connect - Enterprise API Client Service
  */
 import { captchaToken } from './captcha';
+import { siteUrl } from './native';
 import { forgetLock, rememberForLock } from './lock';
 import { forgetOffline, openOffline, prepareOffline, sealForOffline } from './offlineLogin';
 import { supabase, accessToken, SUPABASE_URL, SUPABASE_ANON_KEY } from './supabase';
@@ -126,7 +127,7 @@ export const api = {
     const { data, error } = await supabase.auth.signInWithPassword({ email: cleanEmail, password: cleanPass, options: { captchaToken: await captchaToken() } });
     if (error) {
       if (/not confirmed/i.test(error.message)) {
-        throw new AuthFlowError('EMAIL_NOT_CONFIRMED', 'Confirm your email first: enter the code we sent you, or open the link in the email.', { email: cleanEmail });
+        throw new AuthFlowError('EMAIL_NOT_CONFIRMED', 'Your application is waiting for the SACCO to approve it. You can sign in once you are approved.', { email: cleanEmail });
       }
       if (/invalid login credentials/i.test(error.message)) throw new Error('Incorrect email or password.');
       if (/fetch|network/i.test(error.message)) return api.offlineLogin(cleanEmail, cleanPass); // Wi-Fi without internet
@@ -264,9 +265,15 @@ export const api = {
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
-      options: { captchaToken: await captchaToken(), data: { full_name: app.fullName, phone: app.phone }, emailRedirectTo: `${window.location.origin}/signin` },
+      options: { captchaToken: await captchaToken(), data: { full_name: app.fullName, phone: app.phone }, emailRedirectTo: `${siteUrl()}/signin` },
     });
-    if (error) throw new Error(/registered|exists/i.test(error.message) ? 'An account with this email already exists. Sign in instead.' : emailProblem(error));
+    if (error) {
+      if (/registered|exists/i.test(error.message)) throw new Error('An account with this email already exists. Sign in instead.');
+      const e: any = new Error(emailProblem(error));
+      // the code email could not be sent: the person can still apply without it (see applyWithoutEmail)
+      e.emailFailed = /not.?authorized|error sending|smtp|mail server|email.*rate|over_email_send/i.test(`${error.code || ''} ${error.message || ''}`) && !/seconds/i.test(error.message || '');
+      throw e;
+    }
     if (!data.user || (data.user.identities && data.user.identities.length === 0)) {
       throw new Error('An account with this email already exists. Sign in instead.');
     }
@@ -287,6 +294,13 @@ export const api = {
   async createMemberLogin(email: string, password: string, fullName: string, reason: string, memberId?: string): Promise<void> {
     const { error } = await supabase.rpc('set_member_login', { p_email: email, p_password: password, p_name: fullName, p_reason: reason, p_member_id: memberId ?? null });
     if (error) throw new Error(error.code === 'PGRST202' ? 'Run the latest supabase/schema.sql in Supabase first.' : error.message);
+  },
+
+  /** When the code email cannot be sent: the login and application are saved, and the Admin's approval confirms the email. */
+  async applyWithoutEmail(app: MembershipApplication, password: string): Promise<string> {
+    const { data, error } = await supabase.rpc('apply_without_email', { p_email: app.email.toLowerCase().trim(), p_password: password, p_application: { ...app, email: app.email.toLowerCase().trim() } });
+    if (error) throw new Error(error.code === 'PGRST202' ? 'This is not available yet. Please try again later.' : error.message);
+    return String(data);
   },
 
   async submitApplication(userId: string, app: MembershipApplication): Promise<string> {
@@ -363,7 +377,7 @@ export const api = {
   async sendPasswordReset(email: string) {
     const clean = (email || '').toLowerCase().trim();
     if (!/^\S+@\S+\.\S+$/.test(clean)) throw new Error('Enter a valid email address.');
-    const { error } = await supabase.auth.resetPasswordForEmail(clean, { redirectTo: `${window.location.origin}/reset-password`, captchaToken: await captchaToken() });
+    const { error } = await supabase.auth.resetPasswordForEmail(clean, { redirectTo: `${siteUrl()}/reset-password`, captchaToken: await captchaToken() });
     if (error && !/not found|no user/i.test(error.message)) throw new Error(emailProblem(error));
   },
 

@@ -6,9 +6,9 @@ import PasswordInput from '../components/PasswordInput';
 import GoogleButton from '../components/GoogleButton';
 import OtherSelect from '../components/OtherSelect';
 import { EMPTY_KIN, KinFields, kinProblem, PhotoPicker } from '../components/members/NextOfKin';
-import { ArrowLeft, CheckCircle2, Mail, Clock } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Clock } from 'lucide-react';
 
-// One step per page: /signup/details → password → verify → done
+// One step per page: /signup/details → kin → password → done (no email code: the Admin's approval is the check)
 const STEPS = [
   { slug: 'details',  title: 'About you',         sub: 'Your basic details.' },
   { slug: 'kin',      title: 'Next of kin',       sub: 'Who we contact for you.' },
@@ -25,19 +25,15 @@ export default function SignUp() {
 
   // signed in but application not finished (sent here from the sign-in page)
   const [complete] = useState(() => location.state?.complete ? location.state : null);
-  // staff, board and founding members give no next of kin; their role is given only by the Admin
-  const [team, setTeam] = useState(false);
-  const steps = STEPS.filter(s => !(complete && s.slug === 'password') && !(team && s.slug === 'kin'));
+  const steps = complete ? STEPS.filter(s => s.slug !== 'password') : STEPS;
 
   const [f, setF] = useState({
     firstName: '', lastName: '', email: complete?.email || '', phone: '', dob: '', gender: '', chapter: 'UK Diaspora Chapter', photoUrl: '',
     password: '', confirm: '', kin: EMPTY_KIN,
   });
   const set = (k) => (e) => setF(p => ({ ...p, [k]: e?.target ? (e.target.type === 'checkbox' ? e.target.checked : e.target.value) : e }));
-  const [code, setCode] = useState('');
   const [appId, setAppId] = useState('');
   const [error, setError] = useState('');
-  const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
 
   const index = steps.findIndex(s => s.slug === step);
@@ -45,11 +41,11 @@ export default function SignUp() {
 
   // a page opened directly (or after a reload) starts again from the first step
   useEffect(() => {
-    setError(''); setNote('');
+    setError('');
     window.scrollTo(0, 0);
-    if (index < 0 && step !== 'verify' && step !== 'done') navigate('/signup/details', { replace: true });
+    if (index < 0 && step !== 'done') navigate('/signup/details', { replace: true });
     if (index > 0 && !f.firstName) navigate('/signup/details', { replace: true });
-    if ((step === 'verify' || step === 'done') && !f.email) navigate('/signup/details', { replace: true });
+    if (step === 'done' && !f.email) navigate('/signup/details', { replace: true });
   }, [step]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const problem = (slug) => {
@@ -68,7 +64,7 @@ export default function SignUp() {
   };
 
   const application = () => ({
-    fullName: `${f.firstName} ${f.lastName}`.replace(/\s+/g, ' ').trim(), email: f.email.trim().toLowerCase(), phone: f.phone.trim(), dob: f.dob, gender: f.gender, chapter: f.chapter.trim(), photoUrl: f.photoUrl, ...(team ? { team: true } : { nextOfKin: f.kin }),
+    fullName: `${f.firstName} ${f.lastName}`.replace(/\s+/g, ' ').trim(), email: f.email.trim().toLowerCase(), phone: f.phone.trim(), dob: f.dob, gender: f.gender, chapter: f.chapter.trim(), photoUrl: f.photoUrl, nextOfKin: f.kin,
   });
 
   const next = async (e) => {
@@ -88,30 +84,17 @@ export default function SignUp() {
         setAppId(id);
         navigate('/signup/done');
       } else {
-        const res = await api.signUpMember(application(), f.password);
-        setAppId(res.applicationId);
+        // no email code for now: the login is made with the application, and the Admin's approval confirms it
+        const id = await api.applyWithoutEmail(application(), f.password);
+        setAppId(id);
         setF(p => ({ ...p, password: '', confirm: '' }));
-        navigate(res.needsEmailConfirmation ? '/signup/verify' : '/signup/done');
+        navigate('/signup/done');
       }
     } catch (err) {
       setError(err?.message || 'Something went wrong. Please try again.');
     } finally {
       setBusy(false);
     }
-  };
-
-  const verify = async (e) => {
-    e.preventDefault();
-    setError('');
-    setBusy(true);
-    try { await api.confirmEmail(f.email, code); navigate('/signup/done'); }
-    catch (err) { setError(err?.message || 'Could not confirm the code.'); }
-    finally { setBusy(false); }
-  };
-
-  const resend = async () => {
-    setError(''); setNote('');
-    try { await api.resendConfirmation(f.email); setNote('New code sent.'); } catch (err) { setError(err?.message || 'Could not send a new code.'); }
   };
 
   const field = (label, k, props = {}) => (
@@ -131,7 +114,7 @@ export default function SignUp() {
     </div>
   );
   const total = steps.length;
-  const progress = step === 'verify' || step === 'done' ? 100 : Math.round(((index + 1) / total) * 100);
+  const progress = step === 'done' ? 100 : Math.round(((index + 1) / total) * 100);
   const btn = 'w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white font-extrabold text-sm transition disabled:opacity-60';
 
   return (
@@ -139,7 +122,7 @@ export default function SignUp() {
       {/* top bar */}
       <header className="px-5 pt-5 pb-3 max-w-xl w-full mx-auto">
         <div className="flex items-center justify-between">
-          {index > 0 && step !== 'verify' && step !== 'done'
+          {index > 0 && step !== 'done'
             ? <button onClick={() => navigate(-1)} className="p-2 -ml-2 rounded-xl text-slate-500 hover:text-slate-900 dark:hover:text-white" aria-label="Back"><ArrowLeft className="w-5 h-5" /></button>
             : <Link to="/signin" className="p-2 -ml-2 rounded-xl text-slate-500 hover:text-slate-900 dark:hover:text-white" aria-label="Back to sign in"><ArrowLeft className="w-5 h-5" /></Link>}
           <img src="/images/logo.jpg" alt="Diaspora Connect" className="w-9 h-9 rounded-xl object-cover" />
@@ -155,7 +138,7 @@ export default function SignUp() {
           <form onSubmit={next} className="flex-1 flex flex-col">
             <div className="pt-6 pb-6">
               <h1 className="text-3xl font-black tracking-tight">{current.title}</h1>
-              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{team && step === 'details' ? 'Staff, board and founding members.' : current.sub}</p>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">{current.sub}</p>
               {complete && (
                 <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
                   <strong className="text-slate-700 dark:text-slate-200">{f.email}</strong> is not linked to a member.{' '}
@@ -199,38 +182,10 @@ export default function SignUp() {
               {index === 0 && !complete && <GoogleButton onError={setError} className="mt-3 py-3.5 rounded-2xl" />}
               {index === 0 && (
                 <p className="text-center text-sm text-slate-500 mt-4">
-                  {team ? 'Joining as a member?' : 'Staff, board or founding member?'}{' '}
-                  <button type="button" onClick={() => { setTeam(!team); setError(''); }} className="font-bold text-emerald-600 dark:text-emerald-400">Register here</button>
-                </p>
-              )}
-              {index === 0 && (
-                <p className="text-center text-sm text-slate-500 mt-4">
                   Have an account? <Link to="/signin" className="font-bold text-emerald-600 dark:text-emerald-400">Sign in</Link>
                 </p>
               )}
             </div>
-          </form>
-        )}
-
-        {step === 'verify' && (
-          <form onSubmit={verify} className="flex-1 flex flex-col">
-            <div className="pt-6 pb-6">
-              <Mail className="w-10 h-10 text-emerald-600 mb-4" />
-              <h1 className="text-3xl font-black tracking-tight">Check your email</h1>
-              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">We sent a code to <strong className="text-slate-700 dark:text-slate-200">{f.email}</strong>. Type it here, or tap the link in the email.</p>
-            </div>
-            <div className="flex-1">
-              <input type="text" inputMode="numeric" maxLength={10} required autoFocus autoComplete="one-time-code" placeholder="Code"
-                value={code} onChange={(e) => setCode(e.target.value.replace(/[^0-9]/g, ''))}
-                className="w-full text-center font-mono text-3xl font-bold tracking-[6px] py-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-500" />
-              <div className="flex justify-between text-sm mt-4">
-                <button type="button" onClick={resend} className="font-bold text-emerald-600 dark:text-emerald-400">Send a new code</button>
-                <button type="button" onClick={() => navigate('/signup/done')} className="text-slate-500">I used the link</button>
-              </div>
-              {note && <p className="mt-4 text-sm font-semibold text-emerald-600">{note}</p>}
-            </div>
-            {error && <p className="mt-5 text-sm font-semibold text-rose-600 dark:text-rose-400">{error}</p>}
-            <div className="pt-6"><button type="submit" disabled={busy || code.length < 6} className={btn}>{busy ? 'Checking…' : 'Confirm'}</button></div>
           </form>
         )}
 
@@ -250,7 +205,7 @@ export default function SignUp() {
                   </div>
                 ))}
               </div>
-              <p className="text-sm text-slate-500 dark:text-slate-400 mt-6">We'll let you know when you can sign in.</p>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-6">The SACCO will check your details. Once you are approved, sign in with your email and password.</p>
             </div>
             <div className="pt-6"><Link to="/signin" className={`${btn} block text-center`}>Back to sign in</Link></div>
           </div>

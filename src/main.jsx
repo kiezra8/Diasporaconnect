@@ -1,4 +1,5 @@
 import './services/landing.ts'; // first: reads the address before anything changes it
+import { isNativeApp, startNativeApp } from './services/native.ts';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
@@ -12,6 +13,8 @@ import { api, getSession, setSession, clearSession } from './services/api.ts';
 
 // Apply persisted theme before first render to avoid flash
 initTheme();
+// Google Play / App Store app: opens on sign-in, files are shared, reports become PDFs
+startNativeApp();
 
 // Who is acting (for the audit trail) + open the shared Supabase database when signed in
 const applySession = () => {
@@ -66,7 +69,7 @@ window.addEventListener('online', finishOffline);
 setInterval(finishOffline, 30000);
 
 // Opens without internet: the app itself is kept on the device
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+if (import.meta.env.PROD && !isNativeApp && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => {}); });
 }
 
