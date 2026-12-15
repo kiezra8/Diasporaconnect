@@ -141,7 +141,7 @@ export interface PettyCashTransaction {
 }
 
 // ── Member payment requests (deposits & withdrawals) — maker / checker / approver ──
-export type PaymentPurpose = 'savings' | 'shares' | 'welfare' | 'project' | 'other';
+export type PaymentPurpose = 'savings' | 'shares' | 'welfare' | 'project' | 'other' | 'loan';
 
 export interface MemberPaymentRequest {
   id: string;
@@ -151,6 +151,7 @@ export interface MemberPaymentRequest {
   purpose: PaymentPurpose;
   purposeLabel: string;
   month?: MonthKey;          // savings month allocation
+  loanId?: string;           // loan payments: the loan being paid
   shareCount?: number;       // shares being bought (computed at submission from par value)
   amount: number;
   method: string;
@@ -515,6 +516,8 @@ export const STORAGE_KEYS = {
   SMS_LOG: 'dc_sms_log_v1',
   SHARE_PAR: 'dc_share_par_value',
   MILK_PRICE: 'dc_milk_price',
+  LOAN_RATE: 'dc_loan_interest_rate',
+  WITHDRAW_PCT: 'dc_withdrawable_percent',
   CHAT: 'dc_chat_messages',
   LAST_MEMBER_NO: 'dc_last_member_no'
 };
@@ -580,6 +583,24 @@ const DEFAULT_PAYMENT_REQUESTS: MemberPaymentRequest[] = [];
 
 const nowStamp = () => new Date().toLocaleString('en-GB', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 const todayISO = () => new Date().toISOString().split('T')[0];
+
+/** Flat interest for the whole loan: amount × rate per year × months / 12. */
+export const loanTerms = (principal: number, ratePerYear: number, months: number) => {
+  const interest = Math.round((principal * ratePerYear * (months / 12)) / 100);
+  const total = principal + interest;
+  return { interest, total, monthly: Math.round(total / months) };
+};
+/** Same day, some months later (31 Jan + 1 month = end of February). */
+const addMonths = (iso: string, n: number) => {
+  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
+  const last = new Date(Date.UTC(y, m - 1 + n + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m - 1 + n, Math.min(d, last))).toISOString().slice(0, 10);
+};
+/** The date of the first monthly payment not yet fully paid. */
+const loanNextDue = (l: Pick<SaccoLoan, 'disbursementDate' | 'applicationDate' | 'amountPaid' | 'totalPayable' | 'durationMonths'>) => {
+  const paidMonths = l.totalPayable > 0 ? Math.floor(((l.amountPaid || 0) * l.durationMonths) / l.totalPayable + 1e-9) : 0;
+  return addMonths(l.disbursementDate || l.applicationDate || todayISO(), Math.min(l.durationMonths, paidMonths + 1));
+};
 const purposeLabelOf = (p: PaymentPurpose, month?: MonthKey, other?: string) =>
   p === 'savings' ? `Monthly Savings${month ? ` (${month.toUpperCase()})` : ''}`
   : p === 'shares' ? 'Buying Shares'
@@ -696,10 +717,12 @@ export const SaccoFarmStore = {
   // Members
   getMembers: (): SaccoMember[] => {
     const list = getStored<SaccoMember[]>(STORAGE_KEYS.MEMBERS, DEFAULT_MEMBERS);
+    const pct = SaccoFarmStore.getWithdrawablePercent();
     return list.map(m => {
       const member: any = { ...m, name: m.name || '', email: m.email || '', phone: m.phone || '', category: m.category || '', memberId: m.memberId || m.id, avatar: uploadedPhoto(m.avatar) };
       // a record missing a figure shows 0 instead of breaking the page
       [...MONTH_KEYS, 'total', 'adminFee', 'savings', 'shares', 'sharesValue', 'withdrawable'].forEach(k => { member[k] = Number(member[k]) || 0; });
+      member.withdrawable = Math.round((member.savings * pct) / 100);
       return member as SaccoMember;
     });
   },
@@ -724,7 +747,7 @@ export const SaccoFarmStore = {
       savings,
       shares,
       sharesValue,
-      withdrawable: Math.round(savings * 0.9)
+      withdrawable: Math.round((savings * SaccoFarmStore.getWithdrawablePercent()) / 100)
     };
     members.push(newMember);
     SaccoFarmStore.saveMembers(members);
@@ -776,7 +799,7 @@ export const SaccoFarmStore = {
     merged.savings = Math.max(0, merged.total - merged.adminFee);
     merged.shares = Number(merged.shares) || 0;
     merged.sharesValue = merged.shares * SaccoFarmStore.getShareParValue();
-    merged.withdrawable = Math.round(merged.savings * 0.9);
+    merged.withdrawable = Math.round((merged.savings * SaccoFarmStore.getWithdrawablePercent()) / 100);
 
     members[idx] = merged;
     SaccoFarmStore.saveMembers(members);
@@ -830,7 +853,7 @@ export const SaccoFarmStore = {
     const months = [m.jan, m.feb, m.mar, m.apr, m.may, m.jun, m.jul, m.aug, m.sep, m.oct, m.nov, m.dec];
     m.total = months.reduce((acc, val) => acc + (Number(val) || 0), Number(m.broughtForward) || 0);
     m.savings = Math.max(0, m.total - (Number(m.adminFee) || 50000));
-    m.withdrawable = Math.round(m.savings * 0.9);
+    m.withdrawable = Math.round((m.savings * SaccoFarmStore.getWithdrawablePercent()) / 100);
 
     const idx = members.findIndex(item => item.id === m.id || item.memberId === m.memberId);
     if (idx !== -1) {
@@ -1013,6 +1036,7 @@ export const SaccoFarmStore = {
     reference?: string;
     month?: MonthKey;
     otherLabel?: string;
+    loanId?: string;
     destination?: string;
     notes?: string;
   }): { success: boolean; msg: string; request?: MemberPaymentRequest } => {
@@ -1031,6 +1055,12 @@ export const SaccoFarmStore = {
     if (req.kind === 'WITHDRAWAL' && amount + waiting > m.withdrawable) {
       return { success: false, msg: `Amount exceeds your withdrawable balance of UGX ${m.withdrawable.toLocaleString()}` };
     }
+    const loan = req.purpose === 'loan' ? SaccoFarmStore.getLoans().find(l => l.id === req.loanId && l.memberId === m.memberId) : undefined;
+    if (req.purpose === 'loan') {
+      if (!loan || (loan.status !== 'ACTIVE' && loan.status !== 'DEFAULTED')) return { success: false, msg: 'This loan is not open for payment.' };
+      const ordered = SaccoFarmStore.getPaymentRequests().filter(r => r.loanId === loan.id && (r.status === 'PENDING_VERIFICATION' || r.status === 'VERIFIED_AWAITING_ADMIN')).reduce((s, r) => s + r.amount, 0);
+      if (amount > loan.outstandingBalance - ordered) return { success: false, msg: `Only UGX ${Math.max(0, loan.outstandingBalance - ordered).toLocaleString()} is left to pay on this loan.` };
+    }
     const list = SaccoFarmStore.getPaymentRequests();
     const newReq: MemberPaymentRequest = {
       id: `PRQ-${Date.now().toString().slice(-6)}`,
@@ -1038,7 +1068,8 @@ export const SaccoFarmStore = {
       memberName: m.name,
       kind: req.kind,
       purpose: req.kind === 'WITHDRAWAL' ? 'savings' : req.purpose,
-      purposeLabel: req.kind === 'WITHDRAWAL' ? 'Savings Withdrawal' : purposeLabelOf(req.purpose, req.month, req.otherLabel),
+      purposeLabel: req.kind === 'WITHDRAWAL' ? 'Savings Withdrawal' : loan ? `Loan payment (${loan.loanNumber})` : purposeLabelOf(req.purpose, req.month, req.otherLabel),
+      loanId: loan?.id,
       month: req.kind === 'DEPOSIT' && req.purpose === 'savings' ? (req.month || MONTH_KEYS[new Date().getMonth()]) : undefined,
       shareCount,
       amount,
@@ -1072,7 +1103,7 @@ export const SaccoFarmStore = {
   paymentApproved: (r: MemberPaymentRequest) => {
     SaccoFarmStore.audit('approvePaymentRequest', 'PaymentRequest', r.id, `Approved payment request ${r.id} and posted it`);
     SaccoFarmStore.queueSms('payment_approved', r.memberId, r.kind === 'DEPOSIT'
-      ? `Diaspora Connect: your ${r.purposeLabel} deposit of UGX ${r.amount.toLocaleString()} (ref ${r.reference}) is approved and on your account.`
+      ? `Diaspora Connect: your ${r.purposeLabel}${r.purpose === 'loan' ? '' : ' deposit'} of UGX ${r.amount.toLocaleString()} (ref ${r.reference}) is approved and on your account.`
       : `Diaspora Connect: your withdrawal of UGX ${r.amount.toLocaleString()} is approved and being paid to ${r.destination || r.method}.`);
   },
 
@@ -1807,42 +1838,102 @@ export const SaccoFarmStore = {
   getLoans: (): SaccoLoan[] => getStored<SaccoLoan[]>(STORAGE_KEYS.LOANS, DEFAULT_LOANS),
   saveLoans: (loans: SaccoLoan[]) => setStored(STORAGE_KEYS.LOANS, loans),
 
-  addLoan: (loan: Omit<SaccoLoan, 'id' | 'loanNumber' | 'totalPayable' | 'monthlyRepayment' | 'amountPaid' | 'outstandingBalance'>): SaccoLoan => {
-    const list = SaccoFarmStore.getLoans();
-    const nextNum = list.length + 1;
-    const loanNumber = `LN-${String(nextNum).padStart(3, '0')}`;
-    const principal = Number(loan.principal) || 0;
-    const rate = Number(loan.interestRate) || 10;
-    const duration = Number(loan.durationMonths) || 12;
-    const totalInterest = Math.round((principal * rate * (duration / 12)) / 100);
-    const totalPayable = principal + totalInterest;
-    const monthlyRepayment = Math.round(totalPayable / duration);
+  // How much of the savings a member may withdraw, in percent: set only by the Admin (Settings). 90 until it is set.
+  getWithdrawablePercent: (): number => {
+    const raw = localStorage.getItem(STORAGE_KEYS.WITHDRAW_PCT);
+    const val = Number(raw);
+    return raw !== null && raw !== 'null' && val >= 0 && val <= 100 ? val : 90;
+  },
+  setWithdrawablePercent: (pct: number): void => {
+    setStored(STORAGE_KEYS.WITHDRAW_PCT, pct);
+  },
 
+  // Interest per year for new loans: set only by the Admin (Loans → Loan Interest). null = not set yet.
+  getLoanRate: (): number | null => {
+    const raw = localStorage.getItem(STORAGE_KEYS.LOAN_RATE);
+    const val = Number(raw);
+    return raw !== null && raw !== 'null' && Number.isFinite(val) && val >= 0 ? val : null;
+  },
+  setLoanRate: (rate: number): void => {
+    setStored(STORAGE_KEYS.LOAN_RATE, rate);
+  },
+
+  /** A loan added as ACTIVE is paid out at once: the money leaves the bank or the cash box in the ledger. */
+  addLoan: (loan: Omit<SaccoLoan, 'id' | 'loanNumber' | 'totalPayable' | 'monthlyRepayment' | 'amountPaid' | 'outstandingBalance' | 'nextDueDate'>, paidFrom: 'Bank' | 'Petty Cash' = 'Bank'): SaccoLoan => {
+    const list = SaccoFarmStore.getLoans();
+    // never reuse a number, also not that of a deleted loan whose payments are still in the ledger
+    const used = [...list.map(l => l.loanNumber), ...SaccoFarmStore.getTransactions().map(t => `${t.reference || ''} ${/loan/i.test(t.category || '') ? t.category : ''}`), ...SaccoFarmStore.getAuditTrail().map(a => String(a.entityId || ''))]
+      .flatMap(s => [...String(s || '').matchAll(/\bLN-(\d{3,5})\b/g)].map(x => Number(x[1])).filter(n => n < 100000));
+    const loanNumber = `LN-${String(Math.max(0, list.length, ...used.filter(n => n <= list.length + 1000)) + 1).padStart(3, '0')}`;
+    const { total, monthly } = loanTerms(loan.principal, loan.interestRate, loan.durationMonths);
     const newLoan: SaccoLoan = {
       ...loan,
       id: loanNumber,
       loanNumber,
-      principal,
-      interestRate: rate,
-      durationMonths: duration,
-      monthlyRepayment,
-      totalPayable,
+      monthlyRepayment: monthly,
+      totalPayable: total,
       amountPaid: 0,
-      outstandingBalance: totalPayable
+      outstandingBalance: total,
+      nextDueDate: '',
     };
+    newLoan.nextDueDate = loanNextDue(newLoan);
     list.unshift(newLoan);
     SaccoFarmStore.saveLoans(list);
+    if (newLoan.status === 'ACTIVE') SaccoFarmStore.postLoanPayout(newLoan, paidFrom);
     return newLoan;
+  },
+
+  postLoanPayout: (l: SaccoLoan, paidFrom: 'Bank' | 'Petty Cash' = 'Bank') => SaccoFarmStore.addTransaction({
+    memberId: l.memberId,
+    date: l.disbursementDate || todayISO(),
+    category: 'Loan Facility Disbursement',
+    description: `Loan ${l.loanNumber} paid to ${l.memberName}${l.purpose ? ` for ${l.purpose}` : ''}`,
+    amount: l.principal,
+    type: 'Expense',
+    source: paidFrom,
+    isBanked: paidFrom === 'Bank',
+    reference: `LN-DISB-${l.loanNumber}`,
+  }),
+
+  /** A loan's own entries in the ledger: the money paid out, and its repayments. */
+  loanEntries: (l: SaccoLoan) => {
+    const txs = SaccoFarmStore.getTransactions();
+    return {
+      payout: txs.find(t => t.reference === `LN-DISB-${l.loanNumber}`)
+        // loans issued before the loan number was written on the entry
+        || txs.find(t => /^LN-DISB-\d+$/.test(t.reference || '') && t.memberId === l.memberId && t.amount === l.principal && t.date === l.disbursementDate),
+      repayments: txs.filter(t => /^Loan (Repayment|Interest)/.test(t.category || '') && (t.category || '').endsWith(`(${l.loanNumber})`)),
+    };
   },
 
   approveLoan: (id: string): SaccoLoan | null => {
     const list = SaccoFarmStore.getLoans();
     const item = list.find(l => l.id === id || l.loanNumber === id);
-    if (!item) return null;
+    if (!item || item.status !== 'PENDING_APPROVAL') return null;
     item.status = 'ACTIVE';
-    item.disbursementDate = new Date().toISOString().split('T')[0];
+    item.disbursementDate = todayISO();
+    item.nextDueDate = loanNextDue(item);
     SaccoFarmStore.saveLoans(list);
+    SaccoFarmStore.postLoanPayout(item);
     return item;
+  },
+
+  /** Works out what changes when the Admin edits a loan. Payments already made stay as they are. */
+  planLoanChange: (id: string, n: Pick<SaccoLoan, 'principal' | 'interestRate' | 'durationMonths' | 'purpose' | 'collateral' | 'guarantor'>):
+    { error: string; patch?: undefined; payout?: undefined } | { error?: undefined; patch: Partial<SaccoLoan>; payout: { id?: string } | null } => {
+    const l = SaccoFarmStore.getLoans().find(x => x.id === id);
+    if (!l) return { error: 'Loan not found.' };
+    const b = SaccoFarmStore.getLoanBreakdown(l);
+    const { interest, total, monthly } = loanTerms(n.principal, n.interestRate, n.durationMonths);
+    if (n.principal < b.principalPaid) return { error: `UGX ${b.principalPaid.toLocaleString()} of this loan is already repaid. The amount cannot be less than that.` };
+    if (interest < b.interestPaid) return { error: `UGX ${b.interestPaid.toLocaleString()} interest is already paid. The new interest (UGX ${interest.toLocaleString()}) cannot be less than that.` };
+    const left = Math.max(0, total - (l.amountPaid || 0));
+    const next = { ...l, ...n, totalPayable: total };
+    const patch: Partial<SaccoLoan> = {
+      ...n, totalPayable: total, monthlyRepayment: monthly, outstandingBalance: left, nextDueDate: loanNextDue(next),
+      ...(l.status === 'ACTIVE' && left === 0 ? { status: 'CLEARED' as const } : l.status === 'CLEARED' && left > 0 ? { status: 'ACTIVE' as const } : {}),
+    };
+    return { patch, payout: n.principal !== l.principal && l.status !== 'PENDING_APPROVAL' ? { id: SaccoFarmStore.loanEntries(l).payout?.id } : null };
   },
 
   /**
@@ -1891,6 +1982,7 @@ export const SaccoFarmStore = {
     item.amountPaid += paid;
     item.outstandingBalance = Math.max(0, item.totalPayable - item.amountPaid);
     if (item.outstandingBalance === 0) item.status = 'CLEARED';
+    item.nextDueDate = loanNextDue(item);
 
     const ref = reference || `LN-PAY-${Date.now().toString().slice(-6)}`;
     const historyEntry: LoanRepaymentEntry = {
@@ -2184,7 +2276,9 @@ export const SaccoFarmStore = {
     const par = SaccoFarmStore.getShareParValue();
     const move = r.kind === 'WITHDRAWAL' ? -r.amount : r.purpose === 'savings' ? r.amount : 0;
     const bought = r.kind === 'DEPOSIT' && r.purpose === 'shares' && par > 0 ? Math.floor(r.amount / par) : 0;
+    const loan = r.purpose === 'loan' ? SaccoFarmStore.getLoans().find(l => l.id === r.loanId) : undefined;
     return {
+      loan: loan ? { number: loan.loanNumber, left: loan.outstandingBalance, after: Math.max(0, loan.outstandingBalance - r.amount), tooMuch: r.amount > loan.outstandingBalance } : null,
       savings: Math.max(0, paidIn - fee), savingsAfter: Math.max(0, paidIn + move - fee),
       shares: m.shares, sharesAfter: m.shares + bought, par,
       tooMuch: r.kind === 'WITHDRAWAL' && r.amount > m.withdrawable ? m.withdrawable : null,
@@ -2432,6 +2526,8 @@ const AUDITED: Record<string, { entity: string; id?: (a: any[], r: any) => strin
   deleteFeedItem: { entity: 'Feed', id: (a) => a[0], describe: (a) => `Deleted feed ${a[0]}` },
   recordFeedUsage: { entity: 'Feed', id: (a) => a[0], describe: (a) => `Used ${a[1]} of feed ${a[0]}` },
   setShareParValue: { entity: 'Settings', describe: (a) => `Share par value set to ${ugxT(a[0])}` },
+  setLoanRate: { entity: 'Settings', describe: (a) => `Loan interest set to ${a[0]}% per year` },
+  setWithdrawablePercent: { entity: 'Settings', describe: (a) => `Withdrawable savings set to ${a[0]}%` },
   setMilkPrice: { entity: 'Settings', describe: (a) => `Milk price set to ${ugxT(a[0])} per litre` },
   saveStaffUser: { entity: 'Staff', id: (_a, r) => r?.email, describe: (a) => `Saved staff ${a[0]?.name} (${a[0]?.role})` },
   saveTaskAssignment: { entity: 'Task', id: (a) => a[0], describe: (a) => `Assigned task ${a[0]} to ${(a[1] || []).join(', ') || 'nobody'}` },

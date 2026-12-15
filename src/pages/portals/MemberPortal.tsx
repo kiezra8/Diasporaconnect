@@ -9,6 +9,7 @@ import ExchangeRates from '../../components/ExchangeRates';
 import DeleteAccount from '../../components/members/DeleteAccount';
 import NextOfKin, { PhotoPicker, profilePhoto } from '../../components/members/NextOfKin';
 import MemberHistory, { HistoryRow } from '../../components/members/MemberHistory';
+import MemberLoans from '../../components/loans/MemberLoans';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import Planning from '../Planning';
 import {
@@ -78,11 +79,12 @@ export default function MemberPortal() {
   };
 
   // UI state
-  const [activeTab, setActiveTab] = useState<'overview' | 'shares' | 'statement' | 'deposit' | 'withdraw' | 'planning' | 'chat' | 'settings'>(() => {
+  const [activeTab, setActiveTab] = useState<'overview' | 'shares' | 'statement' | 'deposit' | 'withdraw' | 'loans' | 'planning' | 'chat' | 'settings'>(() => {
     try {
       const p = new URLSearchParams(window.location.search).get('tab');
       if (p === 'planning') return 'planning';
       if (p === 'chat') return 'chat';
+      if (p === 'loans') return 'loans';
       if (p === 'settings') return 'settings';
     } catch {}
     return 'overview';
@@ -709,6 +711,18 @@ export default function MemberPortal() {
             >
               <ArrowUpRight className="w-4 h-4 shrink-0 text-rose-600" />
               <span>Withdrawal Request</span>
+            </button>
+
+            <button
+              onClick={() => { setActiveTab('loans'); setSidebarOpen(false); }}
+              className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold transition ${
+                activeTab === 'loans'
+                  ? 'bg-emerald-600 text-white shadow-md font-bold'
+                  : isDark ? 'text-slate-300 hover:text-white hover:bg-slate-800/60' : 'text-slate-900 font-bold hover:text-emerald-700 hover:bg-slate-100'
+              }`}
+            >
+              <Coins className={`w-4 h-4 shrink-0 ${activeTab === 'loans' ? '' : 'text-emerald-600'}`} />
+              <span>My Loans</span>
             </button>
 
             <button
@@ -1602,6 +1616,9 @@ export default function MemberPortal() {
               </div>
             </div>
           )}
+
+          {/* VIEW: LOANS */}
+          {activeTab === 'loans' && <MemberLoans memberId={currentMember.memberId} onPaid={() => { setActiveTab('chat'); reloadData(); }} onNotify={notify} />}
 
           {/* VIEW: PLANNING */}
           {activeTab === 'planning' && (

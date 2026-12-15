@@ -48,6 +48,8 @@ const TABLES: TableCfg[] = [
 const SETTINGS: Record<string, string> = {
   [STORAGE_KEYS.SHARE_PAR]: 'share_par_value',
   [STORAGE_KEYS.MILK_PRICE]: 'milk_price',
+  [STORAGE_KEYS.LOAN_RATE]: 'loan_interest_rate',
+  [STORAGE_KEYS.WITHDRAW_PCT]: 'withdrawable_percent',
   [STORAGE_KEYS.SMS_SETTINGS]: 'sms_settings',
   [STORAGE_KEYS.LAST_MEMBER_NO]: 'last_member_no', // kept by the database
 };
@@ -710,7 +712,10 @@ export const database = {
       return { success: true, msg: String(data || 'Saved.') };
     } catch { return { success: false, msg: 'No internet. Nothing was changed.' }; }
   },
-  approvePayment: (id: string) => approveRpc('approve_payment', id, [STORAGE_KEYS.PAYMENT_REQUESTS, STORAGE_KEYS.MEMBERS, STORAGE_KEYS.TRANSACTIONS]),
+  // a loan payment has its own step in the database, so it can never be posted without changing the loan
+  approvePayment: (id: string) => SaccoFarmStore.getPaymentRequests().find(r => r.id === id)?.purpose === 'loan'
+    ? approveRpc('approve_loan_payment', id, [STORAGE_KEYS.PAYMENT_REQUESTS, STORAGE_KEYS.LOANS, STORAGE_KEYS.TRANSACTIONS])
+    : approveRpc('approve_payment', id, [STORAGE_KEYS.PAYMENT_REQUESTS, STORAGE_KEYS.MEMBERS, STORAGE_KEYS.TRANSACTIONS]),
   approveShareConversion: (id: string) => approveRpc('approve_share_conversion', id, [STORAGE_KEYS.SHARE_CONVERSIONS, STORAGE_KEYS.MEMBERS, STORAGE_KEYS.TRANSACTIONS]),
 
   async flushSms(): Promise<number> {

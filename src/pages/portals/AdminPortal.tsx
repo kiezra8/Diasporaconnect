@@ -4,6 +4,8 @@ import { getSession, clearSession, api } from '../../services/api';
 import AccessDenied from '../../components/AccessDenied';
 import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
 import ChatAlert from '../../components/chat/ChatAlert';
+import LoanEdit from '../../components/loans/LoanEdit';
+import LoanDelete from '../../components/loans/LoanDelete';
 import DeleteMember from '../../components/members/DeleteMember';
 import ExchangeRates from '../../components/ExchangeRates';
 import OtherSelect from '../../components/OtherSelect';
@@ -19,6 +21,7 @@ import ReasonHistory from '../../components/ReasonHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import { applyTheme, getTheme } from '../../services/theme';
 import {
+  loanTerms,
   SaccoFarmStore, MEMBER_TYPES, requireReason, holdReason,
   SaccoMember,
   SaccoLoan,
@@ -352,6 +355,17 @@ export default function AdminPortal() {
   // ── Share Par Value ────────────────────────────────────────────────────────
   const [shareParValue, setShareParValue] = useState<number>(() => SaccoFarmStore.getShareParValue());
   const [shareParInput, setShareParInput] = useState<string>(() => SaccoFarmStore.getShareParValue() ? String(SaccoFarmStore.getShareParValue()) : '');
+  // how much of the savings members may withdraw, set by the Admin
+  const [withdrawPct, setWithdrawPct] = useState<number>(() => SaccoFarmStore.getWithdrawablePercent());
+  const [withdrawPctInput, setWithdrawPctInput] = useState('');
+  const handleUpdateWithdrawPct = () => {
+    const val = Number(withdrawPctInput);
+    if (withdrawPctInput.trim() === '' || !(val >= 0 && val <= 100)) { alert('Enter a percentage from 0 to 100.'); return; }
+    SaccoFarmStore.setWithdrawablePercent(val);
+    setWithdrawPct(val); setWithdrawPctInput('');
+    reloadData();
+    notify(`Members can now withdraw ${val}% of their savings.`);
+  };
   const handleUpdateShareParValue = () => {
     const val = parseInt(shareParInput.replace(/,/g, ''), 10);
     if (!val || val < 10000) { alert('Share par value must be at least UGX 10,000'); return; }
@@ -444,6 +458,8 @@ export default function AdminPortal() {
   const handleRecordLoanRepayment = (loanId: string) => {
     const amt = Number(loanRepayAmount);
     if (!amt || amt < 1000) { alert('Enter a valid repayment amount'); return; }
+    const owed = loans.find(l => l.id === loanId)?.outstandingBalance || 0;
+    if (amt > owed) { alert(`Only UGX ${owed.toLocaleString()} is left on this loan.`); return; }
     SaccoFarmStore.recordLoanRepayment(loanId, amt, loanRepayMethod, loanRepayRef || undefined);
     reloadData();
     setLoanRepayAmount(''); setLoanRepayRef('');
@@ -473,9 +489,11 @@ export default function AdminPortal() {
 
   const reloadData = () => {
     setShareParValue(SaccoFarmStore.getShareParValue());
+    setWithdrawPct(SaccoFarmStore.getWithdrawablePercent());
     setMilkPrice(SaccoFarmStore.getMilkPrice());
     setMembers(SaccoFarmStore.getMembers());
     setLoans(SaccoFarmStore.getLoans());
+    setLoanRate(SaccoFarmStore.getLoanRate());
     setTransactions(SaccoFarmStore.getTransactions());
     setMilkLogs(SaccoFarmStore.getMilkLogs());
     setCattle(SaccoFarmStore.getCattle());
@@ -1357,50 +1375,51 @@ export default function AdminPortal() {
 
   // ── Loan Creation Form State & Handler ──────────────────────────────────────
   const [loanApplicantId, setLoanApplicantId] = useState('');
-  const [loanPrincipalInput, setLoanPrincipalInput] = useState('5000000');
-  const [loanDurationMonths, setLoanDurationMonths] = useState('12');
-  const [loanInterestRate, setLoanInterestRate] = useState('12');
-  const [loanPurposeInput, setLoanPurposeInput] = useState('Dairy Farm Modernization & Cattle Feed');
+  const [loanPrincipalInput, setLoanPrincipalInput] = useState('');
+  const [loanDurationMonths, setLoanDurationMonths] = useState('');
+  const [loanRate, setLoanRate] = useState<number | null>(() => SaccoFarmStore.getLoanRate()); // set by the Admin
+  const [loanRateInput, setLoanRateInput] = useState('');
+  const [loanRateOwn, setLoanRateOwn] = useState<string | null>(null); // a different rate for this loan only
+  const [loanPurposeInput, setLoanPurposeInput] = useState('');
+  const [loanCollateral, setLoanCollateral] = useState('');
+  const [loanGuarantor, setLoanGuarantor] = useState('');
+  const [loanPaidFrom, setLoanPaidFrom] = useState<'Bank' | 'Petty Cash'>('Bank');
+  const [editLoan, setEditLoan] = useState<SaccoLoan | null>(null);
+  const [removeLoan, setRemoveLoan] = useState<SaccoLoan | null>(null);
+  const loanInterestRate = loanRateOwn ?? (loanRate === null ? '' : String(loanRate));
+  const loanPreview = Number(loanPrincipalInput) > 0 && Number(loanDurationMonths) > 0 && loanInterestRate !== ''
+    ? loanTerms(Number(loanPrincipalInput), Number(loanInterestRate), Number(loanDurationMonths)) : null;
+
+  const handleUpdateLoanRate = () => {
+    const val = Number(loanRateInput);
+    if (loanRateInput.trim() === '' || !(val >= 0 && val <= 100)) { alert('Enter the interest per year, from 0 to 100.'); return; }
+    SaccoFarmStore.setLoanRate(val);
+    setLoanRate(val); setLoanRateInput(''); setLoanRateOwn(null);
+    notify(`Loan interest set to ${val}% per year for new loans.`);
+  };
 
   const handleCreateNewLoan = (e: React.FormEvent) => {
     e.preventDefault();
-    const target = members.find(m => m.memberId === loanApplicantId || m.id === loanApplicantId) || members[0];
-    if (!target) return;
+    const target = members.find(m => m.memberId === loanApplicantId);
+    if (!target || !loanPreview) return;
     const principal = Number(loanPrincipalInput);
-    const rate = Number(loanInterestRate);
-    const duration = Number(loanDurationMonths);
     const today = new Date().toISOString().split('T')[0];
-    const nextMonth = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-
-    SaccoFarmStore.addLoan({
+    const loan = SaccoFarmStore.addLoan({
       memberId: target.memberId,
       memberName: target.name,
       principal,
-      interestRate: rate,
-      durationMonths: duration,
-      purpose: loanPurposeInput,
-      collateral: 'SACCO Member Savings & Cattle Assets',
-      guarantor: 'SACCO Board Standing Committee',
+      interestRate: Number(loanInterestRate),
+      durationMonths: Number(loanDurationMonths),
+      purpose: loanPurposeInput.trim(),
+      collateral: loanCollateral.trim(),
+      guarantor: loanGuarantor.trim(),
       status: 'ACTIVE',
       applicationDate: today,
       disbursementDate: today,
-      nextDueDate: nextMonth,
-    });
-
-    SaccoFarmStore.addTransaction({
-      memberId: target.memberId,
-      date: today,
-      category: 'Loan Facility Disbursement',
-      description: `Loan disbursement to ${target.name} for ${loanPurposeInput}`,
-      amount: principal,
-      type: 'Expense',
-      source: 'Bank',
-      isBanked: true,
-      reference: `LN-DISB-${Date.now()}`,
-    });
-
-    notify(`Loan of UGX ${principal.toLocaleString()} issued to ${target.name}!`);
-    setLoanPrincipalInput('5000000');
+    }, loanPaidFrom);
+    notify(`Loan ${loan.loanNumber} of UGX ${principal.toLocaleString()} issued to ${target.name}.`);
+    setLoanApplicantId(''); setLoanPrincipalInput(''); setLoanDurationMonths(''); setLoanRateOwn(null);
+    setLoanPurposeInput(''); setLoanCollateral(''); setLoanGuarantor('');
     reloadData();
   };
 
@@ -2190,6 +2209,23 @@ export default function AdminPortal() {
                 <p className="text-xs text-slate-400">SACCO loan book — all active, pending, and cleared facilities</p>
               </div>
 
+              {/* Interest for new loans: set by the Admin */}
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
+                <h4 className="text-sm font-extrabold text-slate-900 dark:text-white mb-1">Loan Interest</h4>
+                <p className="text-xs text-slate-400 mb-4">Used for new loans. Loans already issued keep their interest; change one with EDIT.</p>
+                <div className="flex flex-wrap items-end gap-3">
+                  <div>
+                    <label htmlFor="loan-rate" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Interest (% per year)</label>
+                    <input id="loan-rate" type="number" min="0" max="100" step="any" value={loanRateInput} onChange={e => setLoanRateInput(e.target.value)} placeholder={loanRate === null ? 'Interest' : String(loanRate)}
+                      className="w-48 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-slate-900 dark:text-white font-mono font-bold text-sm focus:outline-none focus:border-emerald-500" />
+                  </div>
+                  <button type="button" onClick={handleUpdateLoanRate} className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs">UPDATE INTEREST</button>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Current: <span className="font-bold font-mono text-slate-900 dark:text-white">{loanRate === null ? 'Not set' : `${loanRate}% per year`}</span>
+                  </div>
+                </div>
+              </div>
+
               {/* ISSUE NEW LOAN FORM — FIRST */}
               <div className="bg-white dark:bg-slate-900 border-2 border-blue-200 dark:border-blue-900/50 rounded-2xl p-5 shadow-sm">
                 <h4 className="text-sm font-extrabold text-slate-900 dark:text-white mb-4">Issue New Loan</h4>
@@ -2210,7 +2246,7 @@ export default function AdminPortal() {
                     <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Principal (UGX) *</label>
                     <input
                       type="number"
-                      min="100000"
+                      min="1"
                       required
                       value={loanPrincipalInput}
                       onChange={e => setLoanPrincipalInput(e.target.value)}
@@ -2232,15 +2268,15 @@ export default function AdminPortal() {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Interest Rate (% pa) *</label>
+                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Interest (% per year) *</label>
                     <input
                       type="number"
                       min="0"
-                      max="30"
-                      step="0.5"
+                      max="100"
+                      step="any"
                       required
                       value={loanInterestRate}
-                      onChange={e => setLoanInterestRate(e.target.value)}
+                      onChange={e => setLoanRateOwn(e.target.value)}
                       placeholder="e.g. 12"
                       className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2.5 text-slate-900 dark:text-white text-xs font-mono focus:outline-none focus:border-blue-500"
                     />
@@ -2255,6 +2291,26 @@ export default function AdminPortal() {
                       className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-blue-500"
                     />
                   </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Collateral</label>
+                    <input type="text" maxLength={200} value={loanCollateral} onChange={e => setLoanCollateral(e.target.value)} aria-label="Collateral" className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-blue-500" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Guarantor</label>
+                    <input type="text" maxLength={200} value={loanGuarantor} onChange={e => setLoanGuarantor(e.target.value)} aria-label="Guarantor" className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-blue-500" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Paid from</label>
+                    <select value={loanPaidFrom} onChange={e => setLoanPaidFrom(e.target.value as 'Bank' | 'Petty Cash')} aria-label="Paid from" className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2.5 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-blue-500">
+                      <option value="Bank">Bank</option>
+                      <option value="Petty Cash">Cash / Mobile Money</option>
+                    </select>
+                  </div>
+                  {loanPreview && (
+                    <p className="sm:col-span-2 text-xs font-mono text-slate-600 dark:text-slate-300 self-center">
+                      Interest UGX {loanPreview.interest.toLocaleString()} · Total to pay UGX {loanPreview.total.toLocaleString()} · Each month UGX {loanPreview.monthly.toLocaleString()}
+                    </p>
+                  )}
                   <div className="flex items-end">
                     <button type="submit" className="w-full px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-extrabold text-xs shadow-lg transition">ISSUE LOAN</button>
                   </div>
@@ -2295,8 +2351,8 @@ export default function AdminPortal() {
                               {l.memberName}
                             </button>
                           </td>
-                          <td className="py-3 px-3 font-mono text-slate-600 dark:text-slate-300">{(l.principal / 1000000).toFixed(1)}M</td>
-                          <td className="py-3 px-3 font-mono font-bold text-rose-400">{(l.outstandingBalance / 1000000).toFixed(1)}M</td>
+                          <td className="py-3 px-3 font-mono text-slate-600 dark:text-slate-300">{l.principal.toLocaleString()}</td>
+                          <td className="py-3 px-3 font-mono font-bold text-rose-400">{l.outstandingBalance.toLocaleString()}</td>
                           <td className="py-3 px-3 text-slate-600 dark:text-slate-300">{l.interestRate}% pa</td>
                           <td className="py-3 px-3">
                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
@@ -2306,7 +2362,7 @@ export default function AdminPortal() {
                               'bg-rose-500/15 text-rose-400'
                             }`}>{l.status.replace('_', ' ')}</span>
                           </td>
-                          <td className="py-3 px-3 text-slate-400 font-mono">{l.nextDueDate}</td>
+                          <td className="py-3 px-3 text-slate-400 font-mono">{l.status === 'ACTIVE' || l.status === 'DEFAULTED' ? l.nextDueDate : '—'}</td>
                           <td className="py-3 px-3">
                             <div className="flex items-center gap-1 flex-wrap">
                               {l.status === 'PENDING_APPROVAL' && (
@@ -2327,6 +2383,14 @@ export default function AdminPortal() {
                                   className="px-2 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-[10px]"
                                 >PAY</button>
                               )}
+                              <button
+                                onClick={() => setEditLoan(l)}
+                                className="px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-900 font-bold text-[10px]"
+                              >EDIT</button>
+                              <button
+                                onClick={() => setRemoveLoan(l)}
+                                className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold text-[10px]"
+                              >DELETE</button>
                               <button
                                 onClick={() => setSelectedLoanHistory(l)}
                                 className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 font-bold text-[10px]"
@@ -3357,6 +3421,23 @@ export default function AdminPortal() {
                 </div>
               </div>
 
+              {/* Withdrawable part of the savings */}
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
+                <h4 className="text-sm font-extrabold text-slate-900 dark:text-white mb-1">Withdrawable Savings</h4>
+                <p className="text-xs text-slate-400 mb-4">How much of their savings members can withdraw. 100% is all of it, 0% stops withdrawals.</p>
+                <div className="flex flex-wrap items-end gap-3">
+                  <div>
+                    <label htmlFor="withdraw-pct" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Percentage (0 to 100)</label>
+                    <input id="withdraw-pct" type="number" min="0" max="100" step="any" value={withdrawPctInput} onChange={e => setWithdrawPctInput(e.target.value)} placeholder={String(withdrawPct)}
+                      className="w-48 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-slate-900 dark:text-white font-mono font-bold text-sm focus:outline-none focus:border-emerald-500" />
+                  </div>
+                  <button type="button" onClick={handleUpdateWithdrawPct} className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs">UPDATE PERCENTAGE</button>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Current: <span className="font-bold font-mono text-slate-900 dark:text-white">{withdrawPct}%</span>
+                  </div>
+                </div>
+              </div>
+
               {/* Milk price per litre */}
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
                 <h4 className="text-sm font-extrabold text-slate-900 dark:text-white mb-1">Milk Price</h4>
@@ -3833,6 +3914,9 @@ export default function AdminPortal() {
           </div>
         </div>
       )}
+
+      {removeLoan && <LoanDelete loan={removeLoan} onClose={() => setRemoveLoan(null)} onDone={msg => { setRemoveLoan(null); reloadData(); notify(msg); }} />}
+      {editLoan && <LoanEdit loan={editLoan} onClose={() => setEditLoan(null)} onDone={msg => { setEditLoan(null); reloadData(); notify(msg); }} />}
 
       {/* ── LOAN REPAYMENT HISTORY MODAL ────────────────────────────────────── */}
       {selectedLoanHistory && (

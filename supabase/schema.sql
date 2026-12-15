@@ -899,7 +899,7 @@ begin
   end loop;
   -- what was ordered never changes after it is sent (the member may still correct it before payment is arranged)
   if tg_op = 'UPDATE' and (public.is_staff() or old.data->>'status' <> 'PENDING_VERIFICATION') then
-    foreach k in array array['id','memberId','memberName','kind','purpose','purposeLabel','month','shareCount','amount','method','destination','notes','submittedAt'] loop
+    foreach k in array array['id','memberId','memberName','kind','purpose','purposeLabel','month','shareCount','amount','method','destination','notes','submittedAt','loanId'] loop
       new.data := case when old.data ? k then jsonb_set(new.data, array[k], old.data->k) else new.data - k end;
     end loop;
   end if;
@@ -1021,6 +1021,25 @@ begin
 end $$;
 drop trigger if exists guard_own_loan on public.loans;
 create trigger guard_own_loan before insert or update on public.loans for each row execute function public.guard_own_loan();
+
+-- Only the Admin issues loans and sets the amount, interest and months. Other staff record repayments:
+-- the terms always stay as the Admin set them, also when their device still has older figures.
+create or replace function public.guard_loan_terms() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare k text; owed numeric;
+begin
+  if auth.uid() is null or public.is_admin() or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
+  if tg_op = 'INSERT' then raise exception 'Only the Admin can issue a loan.'; end if;
+  foreach k in array array['id','loanNumber','memberId','memberName','principal','interestRate','durationMonths','totalPayable','monthlyRepayment'] loop
+    new.data := case when old.data ? k then jsonb_set(new.data, array[k], old.data->k) else new.data - k end;
+  end loop;
+  owed := greatest(0, coalesce(public.jnum(new.data->>'totalPayable'), 0) - coalesce(public.jnum(new.data->>'amountPaid'), 0));
+  new.data := new.data || jsonb_build_object('outstandingBalance', owed)
+    || case when new.data->>'status' = 'CLEARED' and owed > 0 then '{"status":"ACTIVE"}'::jsonb else '{}'::jsonb end;
+  return new;
+end $$;
+drop trigger if exists guard_loan_terms on public.loans;
+create trigger guard_loan_terms before insert or update on public.loans for each row execute function public.guard_loan_terms();
 
 -- Flood protection: how many new rows one login may add per hour (member limit, staff limit)
 create or replace function public.limit_rate() returns trigger
@@ -1214,6 +1233,33 @@ begin
 end $$;
 
 -- ── Approving money: checked, credited and posted to the ledger together, or not at all ──
+-- How much of the savings a member may withdraw, in percent: set only by the Admin in Settings (90 until it is set)
+create or replace function public.withdrawable_percent() returns numeric
+language sql stable security definer set search_path = public as $$
+  select coalesce((select public.jnum(value #>> '{}') from public.app_settings where key = 'withdrawable_percent'), 90);
+$$;
+revoke all on function public.withdrawable_percent() from public, anon, authenticated;
+
+-- A new percentage reaches every member at once. Only "withdrawable" is worked out again: savings, shares and the ledger stay as they are.
+create or replace function public.apply_withdrawable_percent() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare pct numeric; was text := coalesce(current_setting('app.bypass_guard', true), '');
+begin
+  if new.key <> 'withdrawable_percent' then return new; end if;
+  pct := public.jnum(new.value #>> '{}');
+  if pct is null or pct < 0 or pct > 100 then raise exception 'The percentage must be from 0 to 100.'; end if;
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.members set data = data || jsonb_build_object('withdrawable', round(coalesce(public.jnum(data->>'savings'), 0) * pct / 100))
+   where public.jnum(data->>'withdrawable') is distinct from round(coalesce(public.jnum(data->>'savings'), 0) * pct / 100);
+  perform set_config('app.bypass_guard', was, true);
+  return new;
+end $$;
+revoke all on function public.apply_withdrawable_percent() from public, anon, authenticated;
+drop trigger if exists apply_withdrawable_percent on public.app_settings;
+create trigger apply_withdrawable_percent after insert or update on public.app_settings for each row execute function public.apply_withdrawable_percent();
+-- if the Admin had already set it, use it now
+update public.app_settings set value = value where key = 'withdrawable_percent';
+
 create or replace function public.member_totals(d jsonb) returns jsonb
 language plpgsql stable set search_path = public as $$
 declare total numeric := public.member_paid_in(d); fee numeric; sav numeric; sh numeric; par numeric;
@@ -1223,7 +1269,7 @@ begin
   sh := coalesce(public.jnum(d->>'shares'), 0);
   select coalesce(public.jnum(value #>> '{}'), 0) into par from public.app_settings where key = 'share_par_value';
   return d || jsonb_build_object('total', total, 'adminFee', fee, 'savings', sav, 'shares', sh,
-    'sharesValue', sh * coalesce(par, 0), 'withdrawable', round(sav * 0.9));
+    'sharesValue', sh * coalesce(par, 0), 'withdrawable', round(sav * public.withdrawable_percent() / 100));
 end $$;
 
 -- takes an amount from the member's latest months first
@@ -1240,6 +1286,101 @@ begin
   return d;
 end $$;
 
+-- A loan payment ordered by a member: their own running loan, and never more than is left on it
+create or replace function public.guard_loan_order() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare l jsonb; free numeric; mid text := new.data->>'memberId';
+begin
+  if auth.uid() is null or coalesce(current_setting('app.bypass_guard', true), '') = 'on' or new.data->>'purpose' is distinct from 'loan' then return new; end if;
+  -- saving an order that is already there is not a new order
+  if exists (select 1 from public.payment_requests where id = new.id) then return new; end if;
+  if new.data->>'kind' is distinct from 'DEPOSIT' then raise exception 'A loan payment must be a deposit.'; end if;
+  select data into l from public.loans where id = new.data->>'loanId' and member_id = mid;
+  if l is null or l->>'status' not in ('ACTIVE', 'DEFAULTED') then raise exception 'This loan is not open for payment.'; end if;
+  free := coalesce(public.jnum(l->>'outstandingBalance'), 0) - coalesce((select sum(o.amount) from public.payment_requests o
+    where o.member_id = mid and o.purpose = 'loan' and o.data->>'loanId' = new.data->>'loanId' and o.status in ('PENDING_VERIFICATION', 'VERIFIED_AWAITING_ADMIN')), 0);
+  if coalesce(public.jnum(new.data->>'amount'), 0) > free then raise exception 'Only UGX % is left to pay on this loan.', to_char(greatest(0, free), 'FM999,999,999,999,990'); end if;
+  return new;
+end $$;
+drop trigger if exists guard_loan_order on public.payment_requests;
+create trigger guard_loan_order before insert on public.payment_requests for each row execute function public.guard_loan_order();
+
+-- The Admin confirms a loan payment: the loan, its history and the ledger change together, or not at all.
+-- Interest due so far is cleared first, then the money lent (the same sums as recordLoanRepayment in the app).
+create or replace function public.approve_loan_payment(p_id text) returns text
+language plpgsql security definer set search_path = public as $$
+declare
+  r record; l record; d jsonb; hist jsonb; amt numeric; me text; ref text; who text; is_bank boolean;
+  today date := (now() at time zone 'Africa/Kampala')::date; given date; months int;
+  principal numeric; total numeric; interest numeric; i_paid numeric; p_paid numeric; paid numeric; rest numeric; due numeric;
+  i_part numeric; p_part numeric; p_txid text; i_txid text;
+begin
+  if not (public.money_desk() and public.has_task('approve_payments')) then raise exception 'Only the Admin (or the Secretary, if assigned) can approve this request.'; end if;
+  select * into r from public.payment_requests where id = p_id for update;
+  if not found then raise exception 'Request not found.'; end if;
+  if r.purpose is distinct from 'loan' or r.kind is distinct from 'DEPOSIT' then raise exception 'This is not a loan payment.'; end if;
+  if r.status <> 'VERIFIED_AWAITING_ADMIN' then raise exception 'This request is not waiting for approval.'; end if;
+  if public.is_own_member(r.member_id) then raise exception 'You cannot verify or approve your own request. Another officer must do it.'; end if;
+  if r.data->>'verifiedUid' = auth.uid()::text then raise exception 'You verified this request. A different person must approve it.'; end if;
+  select * into l from public.loans where id = r.data->>'loanId' and member_id = r.member_id for update;
+  if not found then raise exception 'The loan was not found. It may be deleted.'; end if;
+  d := l.data;
+  if coalesce(d->>'status', '') not in ('ACTIVE', 'DEFAULTED') then raise exception 'This loan is not open for payment.'; end if;
+  amt := public.jnum(r.data->>'amount');
+  rest := coalesce(public.jnum(d->>'outstandingBalance'), 0);
+  if coalesce(amt, 0) <= 0 then raise exception 'The amount must be more than zero.'; end if;
+  if amt > rest then raise exception 'Only UGX % is left to pay on this loan.', to_char(rest, 'FM999,999,999,999,990'); end if;
+
+  principal := coalesce(public.jnum(d->>'principal'), 0);
+  total := coalesce(public.jnum(d->>'totalPayable'), 0);
+  paid := coalesce(public.jnum(d->>'amountPaid'), 0);
+  months := greatest(1, coalesce(public.jnum(d->>'durationMonths'), 1)::int);
+  hist := case when jsonb_typeof(d->'repaymentHistory') = 'array' then d->'repaymentHistory' else '[]'::jsonb end;
+  interest := greatest(0, total - principal);
+  i_paid := coalesce(public.jnum(d->>'interestPaid'), (select sum(coalesce(public.jnum(h->>'interestPortion'), 0)) from jsonb_array_elements(hist) h), 0);
+  p_paid := coalesce(public.jnum(d->>'principalPaid'), greatest(0, paid - i_paid));
+  given := left(coalesce(nullif(d->>'disbursementDate', ''), nullif(d->>'applicationDate', ''), today::text), 10)::date;
+  due := least(interest, round(interest / months * greatest(1, (extract(year from today) - extract(year from given)) * 12 + extract(month from today) - extract(month from given) + 1)));
+  i_part := least(amt, greatest(0, due - i_paid));
+  p_part := least(amt - i_part, greatest(0, principal - p_paid));
+  i_part := amt - p_part;
+
+  select coalesce(nullif(full_name, ''), email) into me from public.profiles where id = auth.uid();
+  ref := coalesce(nullif(r.data->>'reference', ''), p_id);
+  who := (d->>'memberName') || ' (' || (d->>'loanNumber') || ')';
+  is_bank := coalesce(r.data->>'method', '') ~* 'bank';
+  paid := paid + amt;
+  rest := greatest(0, total - paid);
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.loans set data = d || jsonb_build_object('interestPaid', i_paid + i_part, 'principalPaid', p_paid + p_part, 'amountPaid', paid, 'outstandingBalance', rest,
+      'status', case when rest = 0 then 'CLEARED' else d->>'status' end,
+      'nextDueDate', to_char(given + make_interval(months => least(months, case when total > 0 then floor(paid * months / total)::int else 0 end + 1)), 'YYYY-MM-DD'),
+      'repaymentHistory', jsonb_build_array(jsonb_build_object('id', 'RPM-' || p_id, 'date', to_char(today, 'YYYY-MM-DD'), 'amount', amt, 'principalPortion', p_part, 'interestPortion', i_part,
+        'remainingBalance', rest, 'reference', ref, 'paymentMethod', coalesce(r.data->>'method', ''), 'notes', 'Paid by the member')) || hist)
+   where id = l.id;
+  if p_part > 0 then
+    p_txid := 'TX-' || p_id;
+    perform set_config('app.bypass_guard', 'on', true);
+    insert into public.transactions (id, data) values (p_txid, jsonb_build_object('id', p_txid, 'memberId', r.member_id, 'date', to_char(today, 'YYYY-MM-DD'), 'type', 'Income',
+      'source', case when is_bank then 'Bank' else 'Petty Cash' end, 'category', 'Loan Repayment (Principal): ' || who, 'amount', p_part,
+      'description', 'Principal repaid on ' || (d->>'loanNumber') || ' via ' || coalesce(r.data->>'method', '') || '. Ref: ' || ref, 'reference', ref, 'isBanked', is_bank, 'recordedBy', me));
+  end if;
+  if i_part > 0 then
+    i_txid := 'TX-' || p_id || '-INT';
+    perform set_config('app.bypass_guard', 'on', true);
+    insert into public.transactions (id, data) values (i_txid, jsonb_build_object('id', i_txid, 'memberId', r.member_id, 'date', to_char(today, 'YYYY-MM-DD'), 'type', 'Income',
+      'source', case when is_bank then 'Bank' else 'Petty Cash' end, 'category', 'Loan Interest Income: ' || who, 'amount', i_part,
+      'description', 'Interest earned on ' || (d->>'loanNumber') || ' via ' || coalesce(r.data->>'method', '') || '. Ref: ' || ref, 'reference', ref || '-INT', 'isBanked', is_bank, 'recordedBy', me));
+  end if;
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.payment_requests set data = data || jsonb_build_object('status', 'APPROVED', 'approvedBy', me,
+    'approvedAt', to_char(now() at time zone 'Africa/Kampala', 'DD/MM/YYYY, HH24:MI'), 'postedTransactionId', coalesce(p_txid, i_txid)) where id = p_id;
+  perform set_config('app.bypass_guard', 'off', true);
+  return p_id || ' approved. UGX ' || to_char(rest, 'FM999,999,999,999,990') || ' is left on loan ' || (d->>'loanNumber') || '.';
+end $$;
+revoke all on function public.approve_loan_payment(text) from public, anon;
+grant execute on function public.approve_loan_payment(text) to authenticated;
+
 create or replace function public.approve_payment(p_id text) returns text
 language plpgsql security definer set search_path = public as $$
 declare
@@ -1249,6 +1390,7 @@ begin
   if not (public.money_desk() and public.has_task('approve_payments')) then raise exception 'Only the Admin (or the Secretary, if assigned) can approve this request.'; end if;
   select * into r from public.payment_requests where id = p_id for update;
   if not found then raise exception 'Request not found.'; end if;
+  if r.purpose = 'loan' then return public.approve_loan_payment(p_id); end if;
   if r.status <> 'VERIFIED_AWAITING_ADMIN' then raise exception 'This request is not waiting for approval.'; end if;
   if public.is_own_member(r.member_id) then raise exception 'You cannot verify or approve your own request. Another officer must do it.'; end if;
   if r.data->>'verifiedUid' = auth.uid()::text then raise exception 'You verified this request. A different person must approve it.'; end if;

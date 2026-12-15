@@ -189,6 +189,8 @@ export default function AccountantPortal() {
       notify('Enter a valid repayment amount.', 'error');
       return;
     }
+    const owed = loans.find(l => l.id === loanId)?.outstandingBalance || 0;
+    if (amt > owed) { notify(`Only UGX ${owed.toLocaleString()} is left on this loan.`, 'error'); return; }
     const updated = SaccoFarmStore.recordLoanRepayment(loanId, amt, 'Bank Wire', `LN-REC-${Date.now().toString().slice(-4)}`, 'Loan installment via accountant portal');
     if (updated) {
       notify(

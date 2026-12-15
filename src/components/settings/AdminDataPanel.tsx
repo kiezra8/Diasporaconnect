@@ -37,6 +37,7 @@ const LOCKED_BY: Record<string, string[]> = {
   share_conversions: ['memberId', 'status', 'accountantApproved', 'accountantApprovedAt', 'accountantApprovedBy', 'adminApproved', 'adminApprovedAt', 'adminApprovedBy'],
   member_applications: ['memberId', 'status', 'secretaryApproved', 'adminApproved', 'submittedAt'],
   task_assignments: ['taskId'],
+  loans: ['loanNumber', 'memberId', 'principal', 'interestRate', 'durationMonths', 'totalPayable', 'monthlyRepayment', 'amountPaid', 'outstandingBalance', 'principalPaid', 'interestPaid', 'repaymentHistory'],
   period_closes: ['month'],
 };
 const label = (k: string) => k.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
@@ -153,6 +154,7 @@ export default function AdminDataPanel({ onNotify }: { onNotify?: (m: string) =>
               <p className="font-extrabold text-slate-900 dark:text-white">{open.mode === 'edit' ? 'Edit' : 'Delete'}: {String(title(table, open.row))}</p>
               {table === 'payment_requests' && open.row.status === 'APPROVED' && <p className="text-xs text-amber-600 mt-1">This money is already posted. The member’s balance and the ledger do not change here.</p>}
               {table === 'transactions' && <p className="text-xs text-amber-600 mt-1">{/loan/i.test(open.row.category || '') ? 'The loan balance does not change here.' : 'A member’s savings and shares follow this change.'}</p>}
+              {table === 'loans' && open.mode === 'edit' && <p className="text-xs text-amber-600 mt-1">Change the amount, interest and months in Loans → EDIT.</p>}
               {table === 'members' && open.mode === 'delete' && <p className="text-xs text-amber-600 mt-1">Their login stops working. Their payments stay in the ledger.</p>}
             </div>
             <div className="px-5 overflow-y-auto min-h-0">

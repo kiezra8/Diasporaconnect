@@ -251,6 +251,23 @@ function Thread({ memberId, side, access, messages, onBack, title }: ThreadProps
     );
     const box = 'mt-2 rounded-xl border border-emerald-500/50 bg-emerald-500/10 p-2.5 text-xs space-y-1';
     const shares = (n: number) => `${n.toLocaleString()}${a.par ? ` (${ugx(n * a.par)})` : ''}`;
+    if (r.purpose === 'loan') {
+      if (!a.loan) return <div className={box}><p className="font-bold text-rose-600 dark:text-rose-400">This loan was deleted.</p></div>;
+      return (
+        <div className={box}>
+          {line('Savings now', ugx(a.savings))}
+          {line(`Loan ${a.loan.number} left now`, ugx(a.loan.left))}
+          {r.status !== 'APPROVED' && line('Loan payment', `− ${ugx(r.amount)}`)}
+          {r.status !== 'APPROVED' && (a.loan.tooMuch
+            ? <p className="font-bold text-rose-600 dark:text-rose-400">More than what is left on this loan.</p>
+            : line('Loan left after', ugx(a.loan.after), true))}
+          {r.status === 'PENDING_VERIFICATION' && <p className="opacity-80">You can confirm after the Accountant checks it.</p>}
+          {r.status === 'VERIFIED_AWAITING_ADMIN' && !a.loan.tooMuch && SaccoFarmStore.canPerform('approve_payments') && (
+            <button type="button" disabled={busy} onClick={() => confirmOrder(r)} className={`${btn} mt-1 w-full disabled:opacity-60`}>{busy ? 'Please wait…' : 'Confirm loan payment'}</button>
+          )}
+        </div>
+      );
+    }
     if (r.status === 'APPROVED') return <div className={box}>{line('Savings now', ugx(a.savings))}{line('Shares now', shares(a.shares))}</div>;
     const forShares = r.kind === 'DEPOSIT' && r.purpose === 'shares';
     const changes = r.kind === 'WITHDRAWAL' || forShares || r.purpose === 'savings';
@@ -277,10 +294,10 @@ function Thread({ memberId, side, access, messages, onBack, title }: ThreadProps
       case 'image': case 'voice': return <Media m={m} />;
       case 'order': return (
         <div className="space-y-0.5 min-w-[12rem]">
-          <p className="text-[10px] font-bold uppercase tracking-wider opacity-70">{r?.kind === 'WITHDRAWAL' ? 'Withdrawal order' : 'Deposit order'}</p>
+          <p className="text-[10px] font-bold uppercase tracking-wider opacity-70">{r?.kind === 'WITHDRAWAL' ? 'Withdrawal order' : r?.purpose === 'loan' ? 'Loan payment order' : 'Deposit order'}</p>
           <p className="text-lg font-black font-mono">{r ? ugx(r.amount) : m.requestId}</p>
           {r && <p className="text-xs">{r.kind === 'WITHDRAWAL' ? `Send to: ${r.destination || r.method}` : `${r.purposeLabel} · ${r.method}`}</p>}
-          {r?.notes && <p className="text-xs opacity-80">{r.notes}</p>}
+          {r?.notes && r.purpose !== 'loan' && <p className="text-xs opacity-80">{r.notes}</p>}
           {r && <p className="text-[11px] font-bold pt-1">{orderState(r)}</p>}
           {r && AdminAccount({ r })}
           {r && OrderAction({ r })}
