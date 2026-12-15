@@ -47,6 +47,7 @@ const TABLES: TableCfg[] = [
 // single values kept in app_settings
 const SETTINGS: Record<string, string> = {
   [STORAGE_KEYS.SHARE_PAR]: 'share_par_value',
+  [STORAGE_KEYS.MILK_PRICE]: 'milk_price',
   [STORAGE_KEYS.SMS_SETTINGS]: 'sms_settings',
   [STORAGE_KEYS.LAST_MEMBER_NO]: 'last_member_no', // kept by the database
 };

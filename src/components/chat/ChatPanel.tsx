@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Image as ImageIcon, Mic, Send, Square, Trash2 } from 'lucide-react';
-import { SaccoFarmStore, ChatMessage, MemberPaymentRequest, requireReason } from '../../services/saccoFarmStore';
+import { SaccoFarmStore, ChatMessage, MemberPaymentRequest, holdReason, requireReason } from '../../services/saccoFarmStore';
 import { getSession } from '../../services/api';
+import { database } from '../../services/database';
 import { keepMedia } from '../../services/mediaStore';
 import { MAX_VOICE_SECONDS, mediaUrl, uploadImage, uploadVoice } from '../../services/chatMedia';
 
@@ -229,6 +230,47 @@ function Thread({ memberId, side, access, messages, onBack, title }: ThreadProps
     return null;
   };
 
+  // Admin only: what the member has, what this order changes, and the button that posts it
+  const isAdmin = side === 'STAFF' && getSession()?.role === 'ADMIN';
+  const confirmOrder = (r: MemberPaymentRequest) => {
+    if (busy) return;
+    const reason = requireReason(`Confirm ${r.kind.toLowerCase()} ${r.id}, ${r.memberName}, ${ugx(r.amount)}`);
+    run(async () => {
+      const res = await database.approvePayment(r.id);
+      if (!res.success) throw new Error(res.msg);
+      holdReason(reason);
+      SaccoFarmStore.paymentApproved(r);
+    });
+  };
+  const AdminAccount = ({ r }: { r: MemberPaymentRequest }) => {
+    if (!isAdmin || r.status === 'REJECTED') return null;
+    const a = SaccoFarmStore.paymentEffect(r);
+    if (!a) return null;
+    const line = (label: string, value: string, strong = false) => (
+      <p className={`flex justify-between gap-4 ${strong ? 'font-black' : ''}`}><span>{label}</span><span className="font-mono">{value}</span></p>
+    );
+    const box = 'mt-2 rounded-xl border border-emerald-500/50 bg-emerald-500/10 p-2.5 text-xs space-y-1';
+    const shares = (n: number) => `${n.toLocaleString()}${a.par ? ` (${ugx(n * a.par)})` : ''}`;
+    if (r.status === 'APPROVED') return <div className={box}>{line('Savings now', ugx(a.savings))}{line('Shares now', shares(a.shares))}</div>;
+    const forShares = r.kind === 'DEPOSIT' && r.purpose === 'shares';
+    const changes = r.kind === 'WITHDRAWAL' || forShares || r.purpose === 'savings';
+    return (
+      <div className={box}>
+        {line('Savings now', ugx(a.savings))}
+        {line('Shares now', shares(a.shares))}
+        {line(r.kind === 'WITHDRAWAL' ? 'Withdraw' : 'Deposit', `${r.kind === 'WITHDRAWAL' ? '−' : '+'} ${ugx(r.amount)}`)}
+        {forShares ? line('Shares after', shares(a.sharesAfter), true) : a.tooMuch !== null ? null : changes ? line('Savings after', ugx(a.savingsAfter), true) : <p>Savings and shares stay the same.</p>}
+        {a.tooMuch !== null && <p className="font-bold text-rose-600 dark:text-rose-400">More than the member can withdraw ({ugx(a.tooMuch)}).</p>}
+        {r.status === 'PENDING_VERIFICATION' && <p className="opacity-80">You can confirm after the Accountant checks it.</p>}
+        {r.status === 'VERIFIED_AWAITING_ADMIN' && a.tooMuch === null && SaccoFarmStore.canPerform('approve_payments') && (
+          <button type="button" disabled={busy} onClick={() => confirmOrder(r)} className={`${btn} mt-1 w-full disabled:opacity-60`}>
+            {busy ? 'Please wait…' : r.kind === 'WITHDRAWAL' ? 'Confirm withdrawal' : 'Confirm payment'}
+          </button>
+        )}
+      </div>
+    );
+  };
+
   const body = (m: ChatMessage) => {
     const r = m.requestId ? byId.get(m.requestId) : undefined;
     switch (m.kind) {
@@ -240,6 +282,7 @@ function Thread({ memberId, side, access, messages, onBack, title }: ThreadProps
           {r && <p className="text-xs">{r.kind === 'WITHDRAWAL' ? `Send to: ${r.destination || r.method}` : `${r.purposeLabel} · ${r.method}`}</p>}
           {r?.notes && <p className="text-xs opacity-80">{r.notes}</p>}
           {r && <p className="text-[11px] font-bold pt-1">{orderState(r)}</p>}
+          {r && AdminAccount({ r })}
           {r && OrderAction({ r })}
         </div>
       );

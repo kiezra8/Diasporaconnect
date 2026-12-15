@@ -236,18 +236,20 @@ export default function AdminPortal() {
   const [milkLitres, setMilkLitres] = useState('');
   const [milkNotes, setMilkNotes] = useState('');
 
+  const [milkPrice, setMilkPrice] = useState<number>(() => SaccoFarmStore.getMilkPrice());
+
   const handleAddMilkRecord = (e: React.FormEvent) => {
     e.preventDefault();
     const cow = cattle.find(c => c.tagNumber === milkCowTag);
     const litres = Number(milkLitres);
     if (!cow || !litres || litres <= 0) return;
+    if (!milkPrice) { alert('Set the milk price first, in Settings.'); return; }
     SaccoFarmStore.addCowMilkRecord({
       cowTag: cow.tagNumber,
       cowName: cow.name,
       date: milkDate,
       session: milkSession,
       litres,
-      offtakerPrice: 1650,
       recorder: session?.fullName || 'Admin',
       notes: milkNotes.trim() || undefined,
     });
@@ -358,6 +360,16 @@ export default function AdminPortal() {
     notify(`Share par value updated to UGX ${val.toLocaleString()}`);
   };
 
+  // ── Milk price per litre ───────────────────────────────────────────────────
+  const [milkPriceInput, setMilkPriceInput] = useState<string>(() => SaccoFarmStore.getMilkPrice() ? String(SaccoFarmStore.getMilkPrice()) : '');
+  const handleUpdateMilkPrice = () => {
+    const val = Number(milkPriceInput);
+    if (!(val > 0)) { alert('Enter the milk price per litre.'); return; }
+    SaccoFarmStore.setMilkPrice(val);
+    setMilkPrice(val);
+    notify(`Milk price updated to UGX ${val.toLocaleString()} per litre`);
+  };
+
   // ── Feeds Management ───────────────────────────────────────────────────────
   const [feedsList, setFeedsList] = useState<FeedInventoryItem[]>(() => SaccoFarmStore.getFeedInventory ? SaccoFarmStore.getFeedInventory() : []);
   const [feedSearch, setFeedSearch] = useState('');
@@ -442,15 +454,14 @@ export default function AdminPortal() {
 
   // ── Milk Revenue Analytics ─────────────────────────────────────────────────
   const [milkRevCalendarDate, setMilkRevCalendarDate] = useState<string>(new Date().toISOString().split('T')[0]);
-  const MILK_RATE = 1650;
   const todayStr = new Date().toISOString().split('T')[0];
   const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString().split('T')[0];
   const monthStr = new Date().toISOString().slice(0, 7);
-  const todayMilkRev = milkLogs.filter(l => l.date === todayStr).reduce((s, l) => s + (l.revenue || l.netSold * MILK_RATE), 0);
-  const weekMilkRev = milkLogs.filter(l => l.date >= weekAgo).reduce((s, l) => s + (l.revenue || l.netSold * MILK_RATE), 0);
-  const monthMilkRev = milkLogs.filter(l => l.date && l.date.startsWith(monthStr)).reduce((s, l) => s + (l.revenue || l.netSold * MILK_RATE), 0);
+  const todayMilkRev = milkLogs.filter(l => l.date === todayStr).reduce((s, l) => s + (l.revenue || l.netSold * (l.offtakerPrice || 0)), 0);
+  const weekMilkRev = milkLogs.filter(l => l.date >= weekAgo).reduce((s, l) => s + (l.revenue || l.netSold * (l.offtakerPrice || 0)), 0);
+  const monthMilkRev = milkLogs.filter(l => l.date && l.date.startsWith(monthStr)).reduce((s, l) => s + (l.revenue || l.netSold * (l.offtakerPrice || 0)), 0);
   const calDateLogs = milkLogs.filter(l => l.date === milkRevCalendarDate);
-  const calDateRev = calDateLogs.reduce((s, l) => s + (l.revenue || l.netSold * MILK_RATE), 0);
+  const calDateRev = calDateLogs.reduce((s, l) => s + (l.revenue || l.netSold * (l.offtakerPrice || 0)), 0);
   const calDateLitres = calDateLogs.reduce((s, l) => s + (l.netSold || 0), 0);
 
   // ── System Users (for Settings role management) ────────────────────────────
@@ -462,6 +473,7 @@ export default function AdminPortal() {
 
   const reloadData = () => {
     setShareParValue(SaccoFarmStore.getShareParValue());
+    setMilkPrice(SaccoFarmStore.getMilkPrice());
     setMembers(SaccoFarmStore.getMembers());
     setLoans(SaccoFarmStore.getLoans());
     setTransactions(SaccoFarmStore.getTransactions());
@@ -669,7 +681,7 @@ export default function AdminPortal() {
 
     if (section === 'milk') {
       docTitle = 'Milk Production & Revenue Audit Statement';
-      subtitle = 'Luwero Central Dairy Unit — Offtaker: Brookside Dairy (UGX 1,650/L)';
+      subtitle = 'Luwero Central Dairy Unit — Offtaker: Brookside Dairy';
 
       let targetLogs = [...milkLogs];
       if (periodOption === 'today') {
@@ -695,7 +707,7 @@ export default function AdminPortal() {
 
       const totalL = targetLogs.reduce((s, l) => s + l.netSold, 0);
       const totalRev = targetLogs.reduce((s, l) => s + l.revenue, 0);
-      const avgPrice = targetLogs.length > 0 ? (totalRev / (totalL || 1)).toFixed(0) : '1,650';
+      const avgPrice = targetLogs.length > 0 ? (totalRev / (totalL || 1)).toFixed(0) : milkPrice;
 
       kpiHtml = `
         <div class="kpi-card"><span class="kpi-label">TOTAL VOLUME SOLD</span><div class="kpi-val">${totalL.toFixed(1)} L</div></div>
@@ -1439,6 +1451,7 @@ export default function AdminPortal() {
   const handleAddModalQuickMilk = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCow || !modalQuickLitres) return;
+    if (!milkPrice) { alert('Set the milk price first, in Settings.'); return; }
     const litres = Number(modalQuickLitres);
     SaccoFarmStore.addCowMilkRecord({
       cowTag: selectedCow.tagNumber,
@@ -1447,7 +1460,6 @@ export default function AdminPortal() {
       session: modalQuickSession,
       litres,
       fatScore: 3.8,
-      offtakerPrice: 1650,
       recorder: session?.fullName || 'Admin',
     });
     notify(`Logged ${litres}L for ${selectedCow.name}.`);
@@ -2491,7 +2503,7 @@ export default function AdminPortal() {
                           </div>
                           <div>
                             <span className="text-[10px] font-bold text-slate-400 uppercase">Rate</span>
-                            <div className="text-lg font-extrabold font-mono text-slate-900 dark:text-white">UGX 1,650</div>
+                            <div className="text-lg font-extrabold font-mono text-slate-900 dark:text-white">{calDateLitres > 0 ? `UGX ${Math.round(calDateRev / calDateLitres).toLocaleString()}` : milkPrice ? `UGX ${milkPrice.toLocaleString()}` : 'Not set'}</div>
                           </div>
                           <div>
                             <span className="text-[10px] font-bold text-slate-400 uppercase">Revenue</span>
@@ -3345,6 +3357,33 @@ export default function AdminPortal() {
                 </div>
               </div>
 
+              {/* Milk price per litre */}
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
+                <h4 className="text-sm font-extrabold text-slate-900 dark:text-white mb-1">Milk Price</h4>
+                <p className="text-xs text-slate-400 mb-4">Used for new milk records. Milk already recorded keeps its price.</p>
+                <div className="flex flex-wrap items-end gap-3">
+                  <div>
+                    <label htmlFor="milk-price" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Price per litre (UGX)</label>
+                    <input
+                      id="milk-price"
+                      type="number"
+                      value={milkPriceInput}
+                      onChange={e => setMilkPriceInput(e.target.value)}
+                      min="1"
+                      placeholder="Price per litre"
+                      className="w-48 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-slate-900 dark:text-white font-mono font-bold text-sm focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <button
+                    onClick={handleUpdateMilkPrice}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs"
+                  >UPDATE MILK PRICE</button>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Current: <span className="font-bold font-mono text-slate-900 dark:text-white">{milkPrice ? `UGX ${milkPrice.toLocaleString()}` : 'Not set — milk cannot be recorded yet'}</span>
+                  </div>
+                </div>
+              </div>
+
               {/* Task assignment, server connection, SMS and audit */}
               <TaskAssignmentsPanel onNotify={notify} />
               <SmsCenterPanel onNotify={notify} />
@@ -3511,7 +3550,7 @@ export default function AdminPortal() {
               <div>
                 <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Litres *</label>
                 <input type="number" required min="0.1" step="0.1" value={milkLitres} onChange={e => setMilkLitres(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2.5 text-slate-900 dark:text-white font-mono font-bold" />
-                {Number(milkLitres) > 0 && <p className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-1">≈ UGX {(Number(milkLitres) * 1650).toLocaleString()} at UGX 1,650/L — added to today’s milk income</p>}
+                {Number(milkLitres) > 0 && milkPrice > 0 && <p className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-1">≈ UGX {(Number(milkLitres) * milkPrice).toLocaleString()} at UGX {milkPrice.toLocaleString()}/L — added to today’s milk income</p>}
               </div>
               <div>
                 <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Notes</label>

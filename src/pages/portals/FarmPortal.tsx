@@ -9,7 +9,7 @@ import ReasonHistory from '../../components/ReasonHistory';
 import PortalBottomNav from '../../components/PortalBottomNav';
 import ReportBarChart from '../../components/charts/ReportBarChart';
 import MyTasksCard from '../../components/settings/MyTasksCard';
-import {
+import { MILK_PRICE_NOT_SET,
   SaccoFarmStore,
   CattleAnimal,
   MilkLogRecord,
@@ -230,7 +230,7 @@ export default function FarmPortal() {
   const [milkLitres, setMilkLitres] = useState('');
   const [milkFat, setMilkFat] = useState('3.8');
   const [milkDate, setMilkDate] = useState(new Date().toISOString().split('T')[0]);
-  const [offtakerPrice, setOfftakerPrice] = useState('1650');
+  const [milkPrice, setMilkPrice] = useState<number>(() => SaccoFarmStore.getMilkPrice()); // set by the Admin
   const [recorderName, setRecorderName] = useState(session?.fullName || '');
 
   // ── Date and Search Filters for Milk Records ───────────────────────────────
@@ -293,6 +293,7 @@ export default function FarmPortal() {
   };
 
   const reloadData = () => {
+    setMilkPrice(SaccoFarmStore.getMilkPrice());
     setCattle(SaccoFarmStore.getCattle());
     setHealthRecords(SaccoFarmStore.getHealthRecords());
     setCowMilkRecords(SaccoFarmStore.getCowMilkRecords());
@@ -377,7 +378,7 @@ export default function FarmPortal() {
       return;
     }
     const litres = Number(milkLitres);
-    const price = Number(offtakerPrice || 1650);
+    if (!milkPrice) { alert(MILK_PRICE_NOT_SET); return; }
 
     SaccoFarmStore.addCowMilkRecord({
       cowTag: selectedCowForMilk.tagNumber,
@@ -386,7 +387,6 @@ export default function FarmPortal() {
       session: milkSession,
       litres,
       fatScore: Number(milkFat || 3.8),
-      offtakerPrice: price,
       recorder: recorderName,
     });
 
@@ -401,7 +401,7 @@ export default function FarmPortal() {
     if (!SaccoFarmStore.canPerform('milk_recording')) { notify(`Milk recording is assigned to: ${SaccoFarmStore.assigneeNames('milk_recording')}.`); return; }
     if (!selectedCow || !modalQuickLitres) return;
     const litres = Number(modalQuickLitres);
-    const price = 1650;
+    if (!milkPrice) { alert(MILK_PRICE_NOT_SET); return; }
 
     SaccoFarmStore.addCowMilkRecord({
       cowTag: selectedCow.tagNumber,
@@ -410,7 +410,6 @@ export default function FarmPortal() {
       session: modalQuickSession,
       litres,
       fatScore: 3.8,
-      offtakerPrice: price,
       recorder: session?.fullName || 'Herd Manager',
     });
 
@@ -686,7 +685,7 @@ export default function FarmPortal() {
             <h1 class="title">Diaspora Connect Farmers SACCO</h1>
             <p class="subtitle">Luwero Dairy Operations Node &middot; Official Audit Statement</p>
             <p style="margin: 4px 0 0 0; font-size: 9pt; color: #64748b;">
-              Off-taker: Brookside Dairy Uganda Ltd &middot; Price: UGX 1,650/L
+              Off-taker: Brookside Dairy Uganda Ltd${milkPrice ? ` &middot; Price: UGX ${milkPrice.toLocaleString()}/L` : ''}
             </p>
           </div>
           <div class="badge">
@@ -973,7 +972,7 @@ export default function FarmPortal() {
                   <div className="text-2xl font-black text-emerald-700 dark:text-emerald-400 font-mono mt-1">
                     UGX {filteredCowMilkRecords.reduce((s, r) => s + r.revenue, 0).toLocaleString()}
                   </div>
-                  <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-bold">@ UGX 1,650 / Litre</span>
+                  <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-bold">{milkPrice ? `Price now: UGX ${milkPrice.toLocaleString()} / Litre` : 'Milk price not set'}</span>
                 </div>
                 <div className="bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
                   <span className="text-xs font-bold text-slate-700 dark:text-slate-400 uppercase">Official Audit Reports</span>
@@ -1770,7 +1769,7 @@ export default function FarmPortal() {
                   </div>
                   <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1">
                     <span className="font-bold text-slate-500 uppercase text-[10px]">Bulk Tank Milk Rate</span>
-                    <p className="text-sm font-extrabold text-emerald-700 dark:text-emerald-400">UGX 1,650 / Litre</p>
+                    <p className="text-sm font-extrabold text-emerald-700 dark:text-emerald-400">{milkPrice ? `UGX ${milkPrice.toLocaleString()} / Litre` : 'Not set'}</p>
                     <p className="text-slate-500 text-[11px]">Core offtaker delivery contract</p>
                   </div>
                 </div>

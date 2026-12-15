@@ -58,7 +58,7 @@ export interface CowMilkRecord {
   session: 'Morning' | 'Afternoon' | 'Evening';
   litres: number;
   fatScore?: number; // optional
-  offtakerPrice: number; // Brookside Dairy Uganda UGX 1,650
+  offtakerPrice: number; // UGX per litre, set by the Admin
   revenue: number; // litres * offtakerPrice
   recorder: string;
   notes?: string;
@@ -443,7 +443,7 @@ export interface MilkLogRecord {
   evening: number; // Litres
   calvesConsumption: number; // Litres
   netSold: number; // Litres
-  offtakerPrice: number; // UGX per litre (Brookside Dairy UGX 1,650)
+  offtakerPrice: number; // UGX per litre, set by the Admin
   revenue: number; // UGX
   recorder: string;
   notes: string;
@@ -514,9 +514,12 @@ export const STORAGE_KEYS = {
   SMS_SETTINGS: 'dc_sms_settings_v1',
   SMS_LOG: 'dc_sms_log_v1',
   SHARE_PAR: 'dc_share_par_value',
+  MILK_PRICE: 'dc_milk_price',
   CHAT: 'dc_chat_messages',
   LAST_MEMBER_NO: 'dc_last_member_no'
 };
+
+export const MILK_PRICE_NOT_SET = 'The milk price has not been set yet. The Admin sets it in Settings.';
 
 const DEFAULT_STAFF: StaffUser[] = [];
 
@@ -1659,7 +1662,7 @@ export const SaccoFarmStore = {
   getMilkLogs: (): MilkLogRecord[] => getStored<MilkLogRecord[]>(STORAGE_KEYS.MILK, DEFAULT_MILK_LOGS),
   saveMilkLogs: (logs: MilkLogRecord[]) => setStored(STORAGE_KEYS.MILK, logs),
 
-  addMilkLog: (log: Omit<MilkLogRecord, 'id' | 'netSold' | 'revenue'>): MilkLogRecord => {
+  addMilkLog: (log: Omit<MilkLogRecord, 'id' | 'netSold' | 'revenue' | 'offtakerPrice'>): MilkLogRecord => {
     const list = SaccoFarmStore.getMilkLogs();
     const morning = Number(log.morning) || 0;
     const afternoon = Number(log.afternoon) || 0;
@@ -1667,7 +1670,8 @@ export const SaccoFarmStore = {
     const calves = Number(log.calvesConsumption) || 0;
     const totalProduced = morning + afternoon + evening;
     const netSold = Math.max(0, totalProduced - calves);
-    const offtakerPrice = Number(log.offtakerPrice) || 1650;
+    const offtakerPrice = SaccoFarmStore.getMilkPrice();
+    if (!offtakerPrice) throw new Error(MILK_PRICE_NOT_SET);
     const revenue = netSold * offtakerPrice;
 
     const newLog: MilkLogRecord = {
@@ -1713,10 +1717,11 @@ export const SaccoFarmStore = {
   getCowMilkRecords: (): CowMilkRecord[] => getStored<CowMilkRecord[]>(STORAGE_KEYS.COW_MILK, DEFAULT_COW_MILK_LOGS),
   saveCowMilkRecords: (records: CowMilkRecord[]) => setStored(STORAGE_KEYS.COW_MILK, records),
 
-  addCowMilkRecord: (record: Omit<CowMilkRecord, 'id' | 'revenue'>): CowMilkRecord => {
+  addCowMilkRecord: (record: Omit<CowMilkRecord, 'id' | 'revenue' | 'offtakerPrice'>): CowMilkRecord => {
     const list = SaccoFarmStore.getCowMilkRecords();
     const litres = Number(record.litres) || 0;
-    const offtakerPrice = Number(record.offtakerPrice) || 1650;
+    const offtakerPrice = SaccoFarmStore.getMilkPrice();
+    if (!offtakerPrice) throw new Error(MILK_PRICE_NOT_SET);
     const revenue = Math.round(litres * offtakerPrice);
 
     const newRecord: CowMilkRecord = {
@@ -1757,15 +1762,18 @@ export const SaccoFarmStore = {
       log = {
         id: `ML-${Date.now().toString().slice(-5)}`,
         date: rec.date, morning: 0, afternoon: 0, evening: 0, calvesConsumption: 0,
-        netSold: 0, offtakerPrice: rec.offtakerPrice || 1650, revenue: 0,
+        netSold: 0, offtakerPrice: rec.offtakerPrice, revenue: 0,
         recorder: rec.recorder, notes: 'Built from per-cow milking records',
       };
       logs.unshift(log);
     }
     const before = log.revenue;
+    const soldBefore = log.netSold;
     log[field] = Math.max(0, Math.round(((Number(log[field]) || 0) + litres) * 10) / 10);
     log.netSold = Math.max(0, Math.round((log.morning + log.afternoon + log.evening - (log.calvesConsumption || 0)) * 10) / 10);
-    log.revenue = Math.round(log.netSold * (log.offtakerPrice || 1650));
+    // each record counts at its own price, so a new milk price never changes milk already recorded
+    log.revenue = log.netSold > 0 ? Math.max(0, before + Math.round((log.netSold - soldBefore) * (Number(rec.offtakerPrice) || 0))) : 0;
+    if (log.netSold > 0) log.offtakerPrice = Math.round(log.revenue / log.netSold);
     logs.sort((a, b) => b.date.localeCompare(a.date));
     SaccoFarmStore.saveMilkLogs(logs);
 
@@ -1777,7 +1785,7 @@ export const SaccoFarmStore = {
     const tx = txs.find(t => t.reference === ref);
     if (tx) {
       tx.amount = Math.max(0, tx.amount + delta);
-      tx.description = `Milk sales from per-cow milking records on ${rec.date} @ UGX ${(log.offtakerPrice || 1650).toLocaleString()}/L`;
+      tx.description = `Milk sales from per-cow milking records on ${rec.date} @ UGX ${(log.offtakerPrice || 0).toLocaleString()}/L`;
       SaccoFarmStore.saveTransactions(tx.amount > 0 ? txs : txs.filter(t => t !== tx));
     } else if (delta > 0) {
       SaccoFarmStore.addTransaction({
@@ -1786,7 +1794,7 @@ export const SaccoFarmStore = {
         source: 'Bank',
         category: 'Milk Sales (Farm)',
         amount: delta,
-        description: `Milk sales from per-cow milking records on ${rec.date} @ UGX ${(log.offtakerPrice || 1650).toLocaleString()}/L`,
+        description: `Milk sales from per-cow milking records on ${rec.date} @ UGX ${(log.offtakerPrice || 0).toLocaleString()}/L`,
         reference: ref,
         isBanked: true,
         bankedDate: rec.date,
@@ -2158,6 +2166,30 @@ export const SaccoFarmStore = {
     window.dispatchEvent(new Event('dc_storage_update'));
   },
 
+  // Milk price per litre: set only by the Admin (Settings → Milk Price). 0 = not set yet.
+  getMilkPrice: (): number => {
+    const val = Number(localStorage.getItem(STORAGE_KEYS.MILK_PRICE));
+    return Number.isFinite(val) && val > 0 ? val : 0;
+  },
+  setMilkPrice: (newVal: number): void => {
+    setStored(STORAGE_KEYS.MILK_PRICE, newVal);
+  },
+
+  /** What a deposit or withdrawal does to the member's account (same sums as approve_payment in the database). */
+  paymentEffect: (r: MemberPaymentRequest) => {
+    const m = SaccoFarmStore.getMembers().find(x => x.memberId === r.memberId);
+    if (!m) return null;
+    const paidIn = MONTH_KEYS.reduce((s, k) => s + (Number(m[k]) || 0), Number(m.broughtForward) || 0);
+    const fee = Number(m.adminFee) || 50000;
+    const par = SaccoFarmStore.getShareParValue();
+    const move = r.kind === 'WITHDRAWAL' ? -r.amount : r.purpose === 'savings' ? r.amount : 0;
+    const bought = r.kind === 'DEPOSIT' && r.purpose === 'shares' && par > 0 ? Math.floor(r.amount / par) : 0;
+    return {
+      savings: Math.max(0, paidIn - fee), savingsAfter: Math.max(0, paidIn + move - fee),
+      shares: m.shares, sharesAfter: m.shares + bought, par,
+      tooMuch: r.kind === 'WITHDRAWAL' && r.amount > m.withdrawable ? m.withdrawable : null,
+    };
+  },
 
   // Computed Financial Metrics (matches exact JBS formula)
   getFinancials: () => {
@@ -2400,6 +2432,7 @@ const AUDITED: Record<string, { entity: string; id?: (a: any[], r: any) => strin
   deleteFeedItem: { entity: 'Feed', id: (a) => a[0], describe: (a) => `Deleted feed ${a[0]}` },
   recordFeedUsage: { entity: 'Feed', id: (a) => a[0], describe: (a) => `Used ${a[1]} of feed ${a[0]}` },
   setShareParValue: { entity: 'Settings', describe: (a) => `Share par value set to ${ugxT(a[0])}` },
+  setMilkPrice: { entity: 'Settings', describe: (a) => `Milk price set to ${ugxT(a[0])} per litre` },
   saveStaffUser: { entity: 'Staff', id: (_a, r) => r?.email, describe: (a) => `Saved staff ${a[0]?.name} (${a[0]?.role})` },
   saveTaskAssignment: { entity: 'Task', id: (a) => a[0], describe: (a) => `Assigned task ${a[0]} to ${(a[1] || []).join(', ') || 'nobody'}` },
   recordManualIncome: { entity: 'Transaction', id: (a) => a[0]?.memberId, describe: (a) => `Manual income (${a[0]?.type}) ${ugxT(a[0]?.amount)}${a[0]?.memberId ? ` for ${a[0].memberId}` : ''} dated ${a[0]?.date}` },

@@ -141,8 +141,9 @@ const WRITE: Record<string, Write> = {
     const cow = SaccoFarmStore.getCattle().find(c => c.tagNumber.toLowerCase() === String(a.cow_tag).toLowerCase());
     if (!cow) throw new Error(`No cow ${a.cow_tag}.`);
     const litres = Number(a.litres); if (!(litres > 0 && litres < 100)) throw new Error('The litres are not valid.');
+    if (!SaccoFarmStore.getMilkPrice()) throw new Error('The milk price has not been set yet. Set it in Settings.');
     return { p: { title: `Record ${litres} L from ${cow.name} (${cow.tagNumber})`, danger: false, lines: [['Date', dateOf(a.date)], ['Session', a.session]] },
-      run: () => held(a.reason, () => { SaccoFarmStore.addCowMilkRecord({ cowTag: cow.tagNumber, cowName: cow.name, date: dateOf(a.date), session: a.session, litres, fatScore: 3.8, offtakerPrice: 1650, recorder: getSession()?.fullName || 'Admin' } as any); return done('Milk recorded.'); }) };
+      run: () => held(a.reason, () => { SaccoFarmStore.addCowMilkRecord({ cowTag: cow.tagNumber, cowName: cow.name, date: dateOf(a.date), session: a.session, litres, fatScore: 3.8, recorder: getSession()?.fullName || 'Admin' } as any); return done('Milk recorded.'); }) };
   },
   set_role: a => {
     const email = String(a.email).toLowerCase().trim();
