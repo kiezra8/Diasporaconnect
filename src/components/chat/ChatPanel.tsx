@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Image as ImageIcon, Mic, Send, Square, Trash2 } from 'lucide-react';
-import { SaccoFarmStore, ChatMessage, MemberPaymentRequest, holdReason, requireReason } from '../../services/saccoFarmStore';
+import { SaccoFarmStore, ChatMessage, MemberPaymentRequest, SaccoLoan, holdReason, requireReason } from '../../services/saccoFarmStore';
+import LoanDecision from '../loans/LoanDecision';
 import { getSession } from '../../services/api';
 import { database } from '../../services/database';
 import { keepMedia } from '../../services/mediaStore';
@@ -37,7 +38,7 @@ export const isUnread = (m: ChatMessage, side: 'MEMBER' | 'STAFF') =>
   (side === 'MEMBER' ? m.from !== 'MEMBER' : m.from === 'MEMBER') && m.at > (readMarks()[`${side}:${m.memberId}`] || '');
 
 /** Short text for a message: its words, or what it is. */
-export const chatPreview = (m?: ChatMessage) => !m ? 'Start a conversation' : m.kind === 'text' ? (m.text || '') : ({ image: 'Photo', voice: 'Voice note', order: 'New order', payment_details: 'Payment details sent', tid: `TID ${m.text}`, payout: 'Withdrawal paid', received: 'Money received', status: 'Order updated' } as Record<string, string>)[m.kind];
+export const chatPreview = (m?: ChatMessage) => !m ? 'Start a conversation' : m.kind === 'text' ? (m.text || '') : ({ image: 'Photo', voice: 'Voice note', order: 'New order', loan: 'Loan application', payment_details: 'Payment details sent', tid: `TID ${m.text}`, payout: 'Withdrawal paid', received: 'Money received', status: 'Order updated' } as Record<string, string>)[m.kind];
 
 const unreadIn = (list: ChatMessage[], memberId: string, side: 'MEMBER' | 'STAFF') => {
   const mark = readMarks()[`${side}:${memberId}`] || '';
@@ -103,6 +104,7 @@ function Thread({ memberId, side, access, messages, onBack, title }: ThreadProps
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [decideLoan, setDecideLoan] = useState<SaccoLoan | null>(null); // Admin: application being decided
   const [recording, setRecording] = useState(0); // seconds, 0 = not recording
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const recorder = useRef<{ rec: MediaRecorder; stream: MediaStream; timer: ReturnType<typeof setInterval>; keep: boolean; secs: number } | null>(null);
@@ -303,6 +305,22 @@ function Thread({ memberId, side, access, messages, onBack, title }: ThreadProps
           {r && OrderAction({ r })}
         </div>
       );
+      case 'loan': {
+        const l = SaccoFarmStore.getLoans().find(x => x.id === m.loanId);
+        const waiting = l?.status === 'PENDING_APPROVAL';
+        return (
+          <div className="space-y-0.5 min-w-[12rem]">
+            <p className="text-[10px] font-bold uppercase tracking-wider opacity-70">Loan application {m.loanId}</p>
+            {l ? <>
+              <p className="text-lg font-black font-mono">{ugx(l.principal)}</p>
+              <p className="text-xs">{l.durationMonths} months · {l.interestRate}% per year · {ugx(l.totalPayable)} to pay</p>
+              {l.purpose && <p className="text-xs opacity-80">{l.purpose}</p>}
+            </> : <p className="text-xs">{m.text}</p>}
+            <p className="text-[11px] font-bold pt-1">{waiting ? 'Waiting for the Admin' : l ? 'Approved' : 'Closed'}</p>
+            {l && waiting && isAdmin && <button type="button" onClick={() => setDecideLoan(l)} className={`${btn} mt-1 w-full`}>Approve or refuse</button>}
+          </div>
+        );
+      }
       case 'payment_details': return (
         <div><p className="text-[10px] font-bold uppercase tracking-wider opacity-70">Pay to</p><p className="font-bold font-mono whitespace-pre-wrap break-words">{m.text}</p></div>
       );
@@ -335,7 +353,7 @@ function Thread({ memberId, side, access, messages, onBack, title }: ThreadProps
           return (
             <div key={m.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
               <div className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-sm shadow-sm ${official ? 'bg-emerald-100 dark:bg-emerald-900/50 border-2 border-emerald-500 text-slate-900 dark:text-white'
-                : mine && m.kind !== 'order' ? 'bg-emerald-600 text-white' : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white'}`}>
+                : mine && m.kind !== 'order' && m.kind !== 'loan' ? 'bg-emerald-600 text-white' : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white'}`}>
                 {!mine && <p className="text-[10px] font-bold opacity-70 mb-0.5">{m.senderName}{m.from === 'STAFF' && m.senderRole ? ` · ${m.senderRole.charAt(0) + m.senderRole.slice(1).toLowerCase().split('_').join(' ')}` : ''}</p>}
                 {body(m)}
                 <p className="text-[10px] opacity-60 text-right mt-0.5">{time(m.at)}</p>
@@ -346,6 +364,7 @@ function Thread({ memberId, side, access, messages, onBack, title }: ThreadProps
         <div ref={endRef} />
       </div>
 
+      {decideLoan && <LoanDecision loan={decideLoan} onClose={() => setDecideLoan(null)} onDone={() => setDecideLoan(null)} />}
       {side === 'MEMBER' && <p className="px-4 pt-2 text-[11px] text-slate-500">Pay only to details shown in a green “Pay to” box.</p>}
       {error && <p className="px-4 pt-2 text-xs font-semibold text-rose-600">{error}</p>}
       <form onSubmit={sendText} className="flex items-center gap-2 p-3 pb-4">

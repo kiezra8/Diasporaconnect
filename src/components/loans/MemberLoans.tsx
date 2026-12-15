@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Printer } from 'lucide-react';
+import LoanApply from './LoanApply';
 import { SaccoFarmStore, SaccoLoan } from '../../services/saccoFarmStore';
 
 const ugx = (n: number) => `UGX ${Math.round(Number(n) || 0).toLocaleString()}`;
@@ -198,6 +199,7 @@ export default function MemberLoans({ memberId, onPaid, onNotify }: { memberId: 
   return (
     <div className="space-y-4">
       <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">My Loans</h3>
+      <LoanApply waiting={loans.some(l => l.status === 'PENDING_APPROVAL')} onSent={msg => { onNotify(msg); onPaid(); }} />
       {loans.length === 0 && <div className={card}><p className="text-sm text-slate-500 text-center">You have no loans.</p></div>}
       {loans.map(l => <LoanCard key={l.id} l={l} onPaid={onPaid} onNotify={onNotify} />)}
     </div>

@@ -8,6 +8,8 @@ declare k text; owed numeric;
 begin
   if auth.uid() is null or public.is_admin() or coalesce(current_setting('app.bypass_guard', true), '') = 'on' then return new; end if;
   if tg_op = 'INSERT' then raise exception 'Only the Admin can issue a loan.'; end if;
+  -- an application waits for the Admin: nobody else changes or approves it
+  if old.data->>'status' = 'PENDING_APPROVAL' then new.data := old.data; return new; end if;
   foreach k in array array['id','loanNumber','memberId','memberName','principal','interestRate','durationMonths','totalPayable','monthlyRepayment'] loop
     new.data := case when old.data ? k then jsonb_set(new.data, array[k], old.data->k) else new.data - k end;
   end loop;

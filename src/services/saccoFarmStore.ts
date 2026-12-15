@@ -181,11 +181,12 @@ export interface ChatMessage {
   from: 'MEMBER' | 'STAFF' | 'SYSTEM';
   senderName: string;
   senderRole?: string;
-  kind: 'text' | 'image' | 'voice' | 'order' | 'payment_details' | 'tid' | 'payout' | 'received' | 'status';
+  kind: 'text' | 'image' | 'voice' | 'order' | 'payment_details' | 'tid' | 'payout' | 'received' | 'status' | 'loan';
   text?: string;
   path?: string;             // photo / voice note in Storage
   seconds?: number;
   requestId?: string;
+  loanId?: string;           // loan application
   reason?: string;
   at: string;
 }
@@ -1906,17 +1907,6 @@ export const SaccoFarmStore = {
     };
   },
 
-  approveLoan: (id: string): SaccoLoan | null => {
-    const list = SaccoFarmStore.getLoans();
-    const item = list.find(l => l.id === id || l.loanNumber === id);
-    if (!item || item.status !== 'PENDING_APPROVAL') return null;
-    item.status = 'ACTIVE';
-    item.disbursementDate = todayISO();
-    item.nextDueDate = loanNextDue(item);
-    SaccoFarmStore.saveLoans(list);
-    SaccoFarmStore.postLoanPayout(item);
-    return item;
-  },
 
   /** Works out what changes when the Admin edits a loan. Payments already made stay as they are. */
   planLoanChange: (id: string, n: Pick<SaccoLoan, 'principal' | 'interestRate' | 'durationMonths' | 'purpose' | 'collateral' | 'guarantor'>):
@@ -2514,7 +2504,6 @@ const AUDITED: Record<string, { entity: string; id?: (a: any[], r: any) => strin
   addCowMilkRecord: { entity: 'MilkRecord', id: (_a, r) => r?.id, describe: (a) => `${a[0]?.litres} L from ${a[0]?.cowName} (${a[0]?.cowTag}), ${a[0]?.session} ${a[0]?.date}` },
   deleteCowMilkRecord: { entity: 'MilkRecord', id: (a) => a[0], describe: (a) => `Deleted milk record ${a[0]}` },
   addLoan: { entity: 'Loan', id: (_a, r) => r?.loanNumber, describe: (a, r) => `Created loan ${r?.loanNumber} of ${ugxT(a[0]?.principal)} for ${a[0]?.memberName}` },
-  approveLoan: { entity: 'Loan', id: (a) => a[0], describe: (a) => `Approved loan ${a[0]}` },
   recordLoanRepayment: { entity: 'Loan', id: (a) => a[0], describe: (a, r) => `Repayment ${ugxT(a[1])} on ${a[0]} (principal ${ugxT(r?.repaymentHistory?.[0]?.principalPortion)}, interest ${ugxT(r?.repaymentHistory?.[0]?.interestPortion)})` },
   addHealthRecord: { entity: 'HealthRecord', id: (_a, r) => r?.id, describe: (a) => `${a[0]?.type} for ${a[0]?.animalName || a[0]?.tagNumber}: ${a[0]?.diagnosis}` },
   deleteHealthRecord: { entity: 'HealthRecord', id: (a) => a[0], describe: (a) => `Deleted health record ${a[0]}` },

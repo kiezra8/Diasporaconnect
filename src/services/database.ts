@@ -716,6 +716,14 @@ export const database = {
   approvePayment: (id: string) => SaccoFarmStore.getPaymentRequests().find(r => r.id === id)?.purpose === 'loan'
     ? approveRpc('approve_loan_payment', id, [STORAGE_KEYS.PAYMENT_REQUESTS, STORAGE_KEYS.LOANS, STORAGE_KEYS.TRANSACTIONS])
     : approveRpc('approve_payment', id, [STORAGE_KEYS.PAYMENT_REQUESTS, STORAGE_KEYS.MEMBERS, STORAGE_KEYS.TRANSACTIONS]),
+  /** Member: apply for a loan. The database gives it its number and posts it in the chat. */
+  applyForLoan: (a: { amount: number; months: number; purpose: string; collateral: string; guarantor: string }) =>
+    approveRpc('apply_for_loan', '', [STORAGE_KEYS.LOANS, STORAGE_KEYS.CHAT],
+      { p_amount: a.amount, p_months: a.months, p_purpose: a.purpose, p_collateral: a.collateral, p_guarantor: a.guarantor }),
+  /** Admin: approve (and pay out) or refuse a loan application. */
+  decideLoan: (id: string, approve: boolean, paidFrom: string, reason: string) =>
+    approveRpc('decide_loan', id, [STORAGE_KEYS.LOANS, STORAGE_KEYS.TRANSACTIONS, STORAGE_KEYS.CHAT],
+      { p_id: id, p_approve: approve, p_paid_from: paidFrom, p_reason: reason }),
   approveShareConversion: (id: string) => approveRpc('approve_share_conversion', id, [STORAGE_KEYS.SHARE_CONVERSIONS, STORAGE_KEYS.MEMBERS, STORAGE_KEYS.TRANSACTIONS]),
 
   async flushSms(): Promise<number> {
@@ -745,11 +753,11 @@ export const database = {
   },
 };
 
-async function approveRpc(fn: string, id: string, keys: string[]): Promise<{ success: boolean; msg: string }> {
+async function approveRpc(fn: string, id: string, keys: string[], args: Record<string, unknown> = { p_id: id }): Promise<{ success: boolean; msg: string }> {
   if (!active) return { success: false, msg: 'Approving needs an internet connection.' };
   try {
     await flushAll();
-    const { data, error } = await supabase.rpc(fn, { p_id: id });
+    const { data, error } = await supabase.rpc(fn, args);
     if (error) return { success: false, msg: error.code === 'PGRST202' ? 'Run the latest supabase/schema.sql in Supabase first.' : error.message };
     for (const k of keys) { const cfg = BY_KEY.get(k)!; await pullTable(cfg, true).catch(() => {}); }
     return { success: true, msg: String(data || 'Approved.') };

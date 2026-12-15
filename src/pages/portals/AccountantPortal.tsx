@@ -174,14 +174,6 @@ export default function AccountantPortal() {
     }
   };
 
-  const handleApproveLoan = (id: string) => {
-    if (!SaccoFarmStore.canPerform('loan_processing')) { notify(`Loan processing is assigned to: ${SaccoFarmStore.assigneeNames('loan_processing')}.`, 'error'); return; }
-    const loan = SaccoFarmStore.approveLoan(id);
-    if (loan) {
-      notify(`Loan ${id} approved and disbursed to ${loan.memberName}.`);
-    }
-  };
-
   const handleRecordRepayment = (loanId: string) => {
     if (!SaccoFarmStore.canPerform('loan_processing')) { notify(`Loan processing is assigned to: ${SaccoFarmStore.assigneeNames('loan_processing')}.`, 'error'); return; }
     const amt = Number(repaymentAmounts[loanId] || 0);
@@ -671,12 +663,7 @@ export default function AccountantPortal() {
                         </p>
                         <p className="text-xs text-slate-500">Collateral: {loan.collateral}</p>
                         <p className="text-xs text-slate-500">Guarantor: {loan.guarantor}</p>
-                        <button
-                          onClick={() => handleApproveLoan(loan.id)}
-                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-slate-900 dark:text-white font-bold text-xs transition shadow-md"
-                        >
-                          Approve &amp; Disburse
-                        </button>
+                        <p className="text-xs font-bold text-amber-600">Waiting for the Admin</p>
                       </div>
                     ))}
                   </div>
@@ -797,7 +784,7 @@ export default function AccountantPortal() {
                 />
                 <ReportBarChart
                   title="Loan book by borrower"
-                  data={loans.filter(l => l.status !== 'CLEARED').map(l => ({ borrower: `${l.memberName} (${l.loanNumber})`, paid: l.amountPaid, outstanding: l.outstandingBalance }))}
+                  data={loans.filter(l => l.status === 'ACTIVE' || l.status === 'DEFAULTED').map(l => ({ borrower: `${l.memberName} (${l.loanNumber})`, paid: l.amountPaid, outstanding: l.outstandingBalance }))}
                   xKey="borrower"
                   series={[{ key: 'paid', label: 'Repaid' }, { key: 'outstanding', label: 'Outstanding' }]}
                   format="ugx"

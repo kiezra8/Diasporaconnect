@@ -5,6 +5,7 @@ import AccessDenied from '../../components/AccessDenied';
 import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
 import ChatAlert from '../../components/chat/ChatAlert';
 import LoanEdit from '../../components/loans/LoanEdit';
+import LoanDecision from '../../components/loans/LoanDecision';
 import LoanDelete from '../../components/loans/LoanDelete';
 import DeleteMember from '../../components/members/DeleteMember';
 import ExchangeRates from '../../components/ExchangeRates';
@@ -967,18 +968,19 @@ export default function AdminPortal() {
       subtitle = 'Member Agricultural Financing & Repayment Register';
       periodTitle = `Loan Book as of ${generatedDate}`;
 
-      const totalPrincipal = loans.reduce((s, l) => s + l.principal, 0);
-      const totalBalance = loans.reduce((s, l) => s + l.outstandingBalance, 0);
+      const issued = loans.filter(l => l.status !== 'PENDING_APPROVAL'); // applications are not loans yet
+      const totalPrincipal = issued.reduce((s, l) => s + l.principal, 0);
+      const totalBalance = issued.reduce((s, l) => s + l.outstandingBalance, 0);
       const activeCount = loans.filter(l => l.status === 'ACTIVE').length;
 
       kpiHtml = `
-        <div class="kpi-card"><span class="kpi-label">TOTAL LOANS ISSUED</span><div class="kpi-val">${loans.length} Facilities</div></div>
+        <div class="kpi-card"><span class="kpi-label">TOTAL LOANS ISSUED</span><div class="kpi-val">${issued.length} Facilities</div></div>
         <div class="kpi-card"><span class="kpi-label">TOTAL DISBURSED</span><div class="kpi-val">UGX ${totalPrincipal.toLocaleString()}</div></div>
         <div class="kpi-card"><span class="kpi-label">OUTSTANDING BOOK</span><div class="kpi-val text-em">UGX ${totalBalance.toLocaleString()}</div></div>
         <div class="kpi-card"><span class="kpi-label">ACTIVE LOANS</span><div class="kpi-val">${activeCount} Active</div></div>
       `;
 
-      chartHtml = htmlBarChart('Outstanding balance by borrower', loans.map(l => ({ label: `${l.memberName} (${l.loanNumber || l.id})`, value: l.outstandingBalance })), (n: number) => `UGX ${Math.round(n).toLocaleString()}`);
+      chartHtml = htmlBarChart('Outstanding balance by borrower', issued.map(l => ({ label: `${l.memberName} (${l.loanNumber || l.id})`, value: l.outstandingBalance })), (n: number) => `UGX ${Math.round(n).toLocaleString()}`);
 
       tableHtml = `
         <table>
@@ -994,7 +996,7 @@ export default function AdminPortal() {
               <th>Maturity</th>
             </tr>
           </thead>
-          <tbody>${loans.map((l, __n) => `
+          <tbody>${issued.map((l, __n) => `
               <tr><td>${__n + 1}</td>
                 <td style="font-weight: bold;">${l.loanNumber || l.id}</td>
                 <td style="font-weight: bold;">${l.memberName}</td>
@@ -1385,6 +1387,7 @@ export default function AdminPortal() {
   const [loanGuarantor, setLoanGuarantor] = useState('');
   const [loanPaidFrom, setLoanPaidFrom] = useState<'Bank' | 'Petty Cash'>('Bank');
   const [editLoan, setEditLoan] = useState<SaccoLoan | null>(null);
+  const [decideLoan, setDecideLoan] = useState<SaccoLoan | null>(null);
   const [removeLoan, setRemoveLoan] = useState<SaccoLoan | null>(null);
   const loanInterestRate = loanRateOwn ?? (loanRate === null ? '' : String(loanRate));
   const loanPreview = Number(loanPrincipalInput) > 0 && Number(loanDurationMonths) > 0 && loanInterestRate !== ''
@@ -1497,7 +1500,7 @@ export default function AdminPortal() {
     { id: 'members', label: 'Members', icon: <Users className="w-4 h-4" />, badge: members.length },
     { id: 'shares', label: 'Shares', icon: <ShieldCheck className="w-4 h-4" /> },
     { id: 'savings', label: 'Savings', icon: <Wallet className="w-4 h-4" /> },
-    { id: 'loans', label: 'Loans', icon: <Scale className="w-4 h-4" />, badge: activeLoans.length },
+    { id: 'loans', label: 'Loans', icon: <Scale className="w-4 h-4" />, badge: loans.some(l => l.status === 'PENDING_APPROVAL') ? `${loans.filter(l => l.status === 'PENDING_APPROVAL').length} new` : activeLoans.length },
     { id: 'accounting', label: 'Accounting', icon: <BookOpen className="w-4 h-4" /> },
     { id: 'closing', label: 'Close & Dividends', icon: <PieChart className="w-4 h-4" /> },
     { id: 'farm', label: 'Farm', icon: <Milk className="w-4 h-4" /> },
@@ -2367,15 +2370,9 @@ export default function AdminPortal() {
                             <div className="flex items-center gap-1 flex-wrap">
                               {l.status === 'PENDING_APPROVAL' && (
                                 <button
-                                  onClick={() => {
-                                    if (confirm(`Approve loan ${l.loanNumber} for ${l.memberName}?`)) {
-                                      SaccoFarmStore.approveLoan(l.id);
-                                      notify(`Loan ${l.loanNumber} approved!`);
-                                      reloadData();
-                                    }
-                                  }}
+                                  onClick={() => setDecideLoan(l)}
                                   className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px]"
-                                >APPROVE</button>
+                                >APPROVE / REFUSE</button>
                               )}
                               {l.status === 'ACTIVE' && (
                                 <button
@@ -3085,7 +3082,7 @@ export default function AdminPortal() {
                 />
                 <ReportBarChart
                   title="Loan book by borrower"
-                  data={loans.filter(l => l.status !== 'CLEARED').map(l => ({ borrower: `${l.memberName} (${l.loanNumber})`, principal: l.principal, outstanding: l.outstandingBalance }))}
+                  data={loans.filter(l => l.status === 'ACTIVE' || l.status === 'DEFAULTED').map(l => ({ borrower: `${l.memberName} (${l.loanNumber})`, principal: l.principal, outstanding: l.outstandingBalance }))}
                   xKey="borrower"
                   series={[{ key: 'principal', label: 'Principal' }, { key: 'outstanding', label: 'Outstanding' }]}
                   format="ugx"
@@ -3915,6 +3912,7 @@ export default function AdminPortal() {
         </div>
       )}
 
+      {decideLoan && <LoanDecision loan={decideLoan} onClose={() => setDecideLoan(null)} onDone={msg => { setDecideLoan(null); reloadData(); notify(msg); }} />}
       {removeLoan && <LoanDelete loan={removeLoan} onClose={() => setRemoveLoan(null)} onDone={msg => { setRemoveLoan(null); reloadData(); notify(msg); }} />}
       {editLoan && <LoanEdit loan={editLoan} onClose={() => setEditLoan(null)} onDone={msg => { setEditLoan(null); reloadData(); notify(msg); }} />}
 
