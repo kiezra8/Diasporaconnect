@@ -1403,6 +1403,27 @@ begin
 end $$;
 revoke all on function public.next_loan_no() from public, anon, authenticated;
 
+-- The true yearly cost (APR) of a loan with flat interest, paid back in equal months.
+create or replace function public.loan_apr(p_rate numeric, p_months int) returns numeric
+language plpgsql immutable as $$
+declare lo float8 := 0; hi float8 := 2; mid float8; pay float8;
+begin
+  if coalesce(p_rate, 0) <= 0 or coalesce(p_months, 0) < 1 then return 0; end if;
+  pay := (1 + p_rate * p_months / 1200.0) / p_months;
+  for i in 1..60 loop
+    mid := (lo + hi) / 2;
+    if pay * (1 - power(1 + mid, -p_months)) / mid > 1 then lo := mid; else hi := mid; end if;
+  end loop;
+  return round((lo * 1200)::numeric, 4);
+end $$;
+-- What the app stores allow: at least 3 months to pay, and an APR of at most 36%.
+create or replace function public.check_loan_limits(p_rate numeric, p_months int) returns void
+language plpgsql immutable as $$
+begin
+  if p_months is null or p_months < 3 or p_months > 60 then raise exception 'The months must be from 3 to 60.'; end if;
+  if public.loan_apr(p_rate, p_months) > 36 then raise exception 'The APR of this loan is %, above the limit of 36%%. The interest must be lower.', round(public.loan_apr(p_rate, p_months), 1) || '%'; end if;
+end $$;
+
 -- The member applies. The interest is the one set by the Admin; nothing is paid out yet.
 create or replace function public.apply_for_loan(p_amount numeric, p_months int, p_purpose text, p_collateral text, p_guarantor text) returns text
 language plpgsql security definer set search_path = public as $$
@@ -1416,10 +1437,10 @@ begin
   select data into m from public.members where member_id = mine for update;
   if m is null then raise exception 'Member not found.'; end if;
   if p_amount is null or p_amount < 1 or p_amount <> floor(p_amount) or p_amount > 100000000000 then raise exception 'Enter a valid amount.'; end if;
-  if p_months is null or p_months < 1 or p_months > 60 then raise exception 'The months must be from 1 to 60.'; end if;
   if length(tidy[1]) < 3 then raise exception 'Write what the loan is for.'; end if;
   select public.jnum(value #>> '{}') into rate from public.app_settings where key = 'loan_interest_rate';
   if rate is null then raise exception 'The loan interest has not been set yet. The Admin sets it in Loans.'; end if;
+  perform public.check_loan_limits(rate, p_months);
   if exists (select 1 from public.loans where member_id = mine and status = 'PENDING_APPROVAL') then raise exception 'You already have an application waiting for the Admin.'; end if;
   if (select count(*) from public.chat_messages where member_id = mine and data->>'kind' = 'loan' and created_at > now() - interval '1 day') >= 5 then
     raise exception 'Too many applications today. Try again tomorrow.';
@@ -1463,6 +1484,7 @@ begin
   if p_approve then
     if p_paid_from is null or p_paid_from not in ('Bank', 'Petty Cash') then raise exception 'Choose where the money is paid from.'; end if;
     if amt <= 0 then raise exception 'Enter a valid amount.'; end if;
+    perform public.check_loan_limits(public.jnum(d->>'interestRate'), public.jnum(d->>'durationMonths')::int);
     update public.loans set data = d || jsonb_build_object('status', 'ACTIVE', 'disbursementDate', to_char(today, 'YYYY-MM-DD'),
       'nextDueDate', to_char(today + make_interval(months => 1), 'YYYY-MM-DD')) where id = p_id;
     txid := 'TX-LN-DISB-' || p_id;
@@ -1762,6 +1784,138 @@ drop trigger if exists guard_application on public.member_applications;
 create trigger guard_application before insert or update on public.member_applications
   for each row execute function public.guard_application();
 
+-- ── Chat safety: report a message, block a person ──
+create table if not exists public.chat_reports (
+  id          bigint generated always as identity primary key,
+  message_id  text not null,
+  member_id   text not null,
+  said_by     text,
+  said        text,
+  reason      text not null,
+  reporter    text,
+  reported_by uuid not null default auth.uid(),
+  status      text not null default 'OPEN',
+  created_at  timestamptz not null default now(),
+  closed_at   timestamptz,
+  closed_by   text,
+  unique (message_id, reported_by)
+);
+-- who = 'MEMBER': the office blocked this member. Otherwise: the staff login this member blocked.
+create table if not exists public.chat_blocks (
+  member_id   text not null,
+  who         text not null,
+  who_name    text,
+  created_at  timestamptz not null default now(),
+  primary key (member_id, who)
+);
+alter table public.chat_reports enable row level security;
+alter table public.chat_blocks enable row level security;
+
+create or replace function public.bad_words(t text) returns boolean
+language sql immutable as $$
+  select coalesce(t, '') ~* '\m(fuck\w*|motherfuck\w*|bullshit|shit|shitty|bitch\w*|cunts?|whores?|sluts?|nigg(er|a)s?|faggots?|(kill|rape) (you|u))\M'
+$$;
+
+create or replace function public.report_message(p_id text, p_reason text) returns text
+language plpgsql security definer set search_path = public as $$
+declare m record; why text := regexp_replace(left(trim(coalesce(p_reason, '')), 300), '[<>]', '', 'g'); me text;
+begin
+  select * into m from public.chat_messages where id = p_id;
+  if not found or auth.uid() is null or not (public.chat_desk() or m.member_id is not distinct from public.my_member_id()) then raise exception 'The message was not found.'; end if;
+  if m.updated_by is not distinct from auth.uid() then raise exception 'This is your own message.'; end if;
+  if length(why) < 3 then raise exception 'Write what is wrong.'; end if;
+  if (select count(*) from public.chat_reports where reported_by = auth.uid() and created_at > now() - interval '1 day') >= 30 then raise exception 'Too many reports today. Call the office.'; end if;
+  select coalesce(nullif(full_name, ''), email) into me from public.profiles where id = auth.uid();
+  insert into public.chat_reports (message_id, member_id, said_by, said, reason, reporter) values (p_id, m.member_id, m.data->>'senderName',
+    case m.kind when 'image' then 'Photo' when 'voice' then 'Voice note' else left(coalesce(m.data->>'text', m.kind), 500) end, why, me)
+    on conflict (message_id, reported_by) do nothing;
+  return 'Reported. The Admin will check it.';
+end $$;
+
+create or replace function public.close_report(p_id bigint) returns text
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'Only the Admin can close a report.'; end if;
+  update public.chat_reports set status = 'CLOSED', closed_at = now(), closed_by = (select coalesce(nullif(full_name, ''), email) from public.profiles where id = auth.uid())
+   where id = p_id and status = 'OPEN';
+  return 'Closed.';
+end $$;
+
+-- A member blocks the staff person who sent a message. Payments and loan decisions still arrive.
+create or replace function public.block_sender(p_message_id text) returns text
+language plpgsql security definer set search_path = public as $$
+declare m record;
+begin
+  select * into m from public.chat_messages where id = p_message_id and member_id = public.my_member_id();
+  if not found or m.data->>'from' <> 'STAFF' or m.updated_by is null or m.updated_by = auth.uid() then raise exception 'This person cannot be blocked.'; end if;
+  insert into public.chat_blocks (member_id, who, who_name) values (m.member_id, m.updated_by::text, m.data->>'senderName') on conflict do nothing;
+  return (m.data->>'senderName') || ' is blocked.';
+end $$;
+create or replace function public.unblock_sender(p_who text) returns text
+language plpgsql security definer set search_path = public as $$
+begin
+  delete from public.chat_blocks where member_id = public.my_member_id() and who = p_who and who <> 'MEMBER';
+  if not found then raise exception 'This person is not blocked by you.'; end if;
+  return 'Unblocked.';
+end $$;
+
+-- The Secretary or the Admin blocks a member from writing in the chat. Deposits, withdrawals and loans still work.
+create or replace function public.block_member_chat(p_member_id text, p_block boolean, p_reason text) returns text
+language plpgsql security definer set search_path = public as $$
+declare why text := trim(coalesce(p_reason, '')); nm text; me record; aid text := 'AUD-' || replace(gen_random_uuid()::text, '-', '');
+begin
+  if not public.chat_desk() then raise exception 'Only the Secretary or the Admin can do this.'; end if;
+  if public.is_own_member(p_member_id) then raise exception 'You cannot do this for yourself.'; end if;
+  if length(why) < 3 then raise exception 'Give a reason.'; end if;
+  select data->>'name' into nm from public.members where member_id = p_member_id;
+  if not found then raise exception 'Member not found.'; end if;
+  if p_block then insert into public.chat_blocks (member_id, who, who_name) values (p_member_id, 'MEMBER', nm) on conflict do nothing;
+  else delete from public.chat_blocks where member_id = p_member_id and who = 'MEMBER'; end if;
+  select coalesce(nullif(full_name, ''), email) as name, role::text as role into me from public.profiles where id = auth.uid();
+  insert into public.audit_log (id, data) values (aid, jsonb_build_object('id', aid, 'at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), 'actor', me.name, 'role', me.role,
+    'action', case when p_block then 'blockChat' else 'unblockChat' end, 'entity', 'Member', 'entityId', p_member_id,
+    'summary', case when p_block then 'Blocked ' else 'Unblocked ' end || coalesce(nm, '') || ' (' || p_member_id || ') in the chat', 'reason', left(why, 300)));
+  return coalesce(nm, p_member_id) || case when p_block then ' is blocked in the chat.' else ' can write in the chat again.' end;
+end $$;
+
+-- ── AI advisor: a member decides if their name, phone and email may be sent to it ──
+create or replace function public.keep_ai_choice() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if coalesce(current_setting('app.ai_choice', true), '') = 'on' then return new; end if;
+  -- only the member's own answer counts: a save from anywhere else cannot set or change it
+  if tg_op = 'UPDATE' and old.data ? 'aiAllowed' then new.data := jsonb_set(new.data, '{aiAllowed}', old.data->'aiAllowed');
+  else new.data := new.data - 'aiAllowed'; end if;
+  return new;
+end $$;
+drop trigger if exists zz_keep_ai_choice on public.members;
+create trigger zz_keep_ai_choice before insert or update on public.members for each row execute function public.keep_ai_choice();
+
+create or replace function public.set_ai_choice(p_allow boolean) returns text
+language plpgsql security definer set search_path = public as $$
+declare mine text := public.my_member_id(); aid text := 'AUD-' || replace(gen_random_uuid()::text, '-', '');
+begin
+  if mine is null or public.is_staff() then raise exception 'Only members can answer this.'; end if;
+  if p_allow is null then raise exception 'Choose yes or no.'; end if;
+  perform set_config('app.ai_choice', 'on', true);
+  perform set_config('app.bypass_guard', 'on', true);
+  update public.members set data = data || jsonb_build_object('aiAllowed', p_allow) where member_id = mine;
+  perform set_config('app.bypass_guard', 'off', true);
+  perform set_config('app.ai_choice', 'off', true);
+  insert into public.audit_log (id, data) values (aid, jsonb_build_object('id', aid, 'at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+    'action', 'aiChoice', 'entity', 'Member', 'entityId', mine, 'summary', mine || case when p_allow then ' allowed' else ' did not allow' end || ' the AI advisor to use their name, phone and email', 'reason', 'Chosen by the member'));
+  return 'Saved.';
+end $$;
+
+do $$
+declare f text;
+begin
+  foreach f in array array['report_message(text, text)','close_report(bigint)','block_sender(text)','unblock_sender(text)','block_member_chat(text, boolean, text)','set_ai_choice(boolean)'] loop
+    execute 'revoke all on function public.' || f || ' from public, anon';
+    execute 'grant execute on function public.' || f || ' to authenticated';
+  end loop;
+end $$;
+
 -- ── Chat rules ──
 create or replace function public.guard_chat() returns trigger
 language plpgsql security definer set search_path = public as $$
@@ -1803,6 +1957,14 @@ begin
   elsif k in ('tid', 'received', 'payment_details', 'payout') then
     raise exception 'This message must belong to an order.';
   end if;
+  if k in ('text', 'image', 'voice') then
+    if as_member and exists (select 1 from public.chat_blocks where member_id = new.member_id and who = 'MEMBER') then
+      raise exception 'You cannot write in the chat now. Call or email the office.';
+    elsif not as_member and exists (select 1 from public.chat_blocks where member_id = new.member_id and who = auth.uid()::text) then
+      raise exception 'This member has blocked your messages. Another officer can write to them.';
+    end if;
+  end if;
+  if k = 'text' and public.bad_words(new.data->>'text') then raise exception 'This message has words that are not allowed.'; end if;
   if k in ('image', 'voice') and (path is null or split_part(path, '/', 1) <> new.member_id) then
     raise exception 'The attachment is not valid.';
   end if;
@@ -2398,7 +2560,10 @@ begin
       'kind', 'text', 'text', 'I deleted my account in the app.' || case when why <> '' then ' Reason: ' || why else '' end
         || ' My login, photo and next of kin are removed. Please remove the rest of my personal details when the SACCO no longer has to keep them.',
       'at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))) on conflict (id) do nothing;
-    update public.members set data = (data - 'avatar' - 'loginAllowed') where member_id = p.member_id;
+    perform set_config('app.ai_choice', 'on', true);
+    update public.members set data = (data - 'avatar' - 'loginAllowed' - 'aiAllowed') where member_id = p.member_id;
+    perform set_config('app.ai_choice', 'off', true);
+    delete from public.chat_blocks where member_id = p.member_id;
     delete from public.next_of_kin where owner = p.member_id;
   end if;
   delete from public.next_of_kin where owner in (select id from public.member_applications where user_id = auth.uid() and status <> 'APPROVED');
@@ -2775,6 +2940,13 @@ create policy chat_insert on public.chat_messages for insert to authenticated
   with check ((not (select public.is_staff()) and member_id = (select public.my_member_id())) or (select public.chat_desk()) or ((select public.is_staff()) and public.is_own_member(member_id))
               or (request_id is not null and (select public.pay_desk())));
 
+-- Chat safety: only the Admin reads the reports; changes go through the functions above
+revoke all on public.chat_reports, public.chat_blocks from anon, authenticated;
+grant select on public.chat_reports, public.chat_blocks to authenticated;
+create policy chat_reports_read on public.chat_reports for select to authenticated using ((select public.is_admin()));
+create policy chat_blocks_read on public.chat_blocks for select to authenticated
+  using (member_id = (select public.my_member_id()) or (select public.chat_desk()));
+
 -- Audit trail: everyone signed in adds entries (stamped with their real identity) and sees their own; Admin and Board see all
 create policy audit_insert on public.audit_log for insert to authenticated
   with check ((select public.is_staff()) or (select public.my_member_id()) is not null);
@@ -2815,6 +2987,7 @@ grant execute on function public.save_next_of_kin(text, jsonb, text) to authenti
 revoke all on function public.ai_use() from public, anon;
 grant execute on function public.ai_use() to authenticated;
 revoke all on public.signup_attempts from anon, authenticated;
+revoke insert, update, delete on public.chat_reports, public.chat_blocks from anon, authenticated;
 revoke all on function public.apply_without_email(text, text, jsonb) from public;
 grant execute on function public.apply_without_email(text, text, jsonb) to anon, authenticated;
 revoke all on function public.delete_my_account(text) from public, anon;

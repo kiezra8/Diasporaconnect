@@ -18,6 +18,7 @@ FOR MEMBERS
 • See your savings, shares and withdrawable balance at any time
 • Monthly statements, and a full history of every payment
 • Send deposit and withdrawal requests and follow them to approval
+• Apply for a SACCO loan, see your loan statement and pay it back
 • Chat with the SACCO office, with photos and voice notes
 • Keep your profile, photo and next of kin up to date
 • Plan your savings goals
@@ -30,6 +31,9 @@ FOR SACCO STAFF
 • Reports as PDF and Excel
 • Every change is recorded with who made it and why
 • Two-step login for all staff
+
+LOANS
+Loans are only for members and are approved by the SACCO. Time to pay back: 3 to 60 months. Highest APR: 36%. Example: UGX 1,000,000 for 12 months at 12% flat interest per year (APR 21.5%) costs UGX 120,000 in interest. You pay UGX 93,333 a month, UGX 1,120,000 in total. Your own terms are shown before you apply.
 
 SAFE BY DESIGN
 • Each person sees only what they are allowed to see

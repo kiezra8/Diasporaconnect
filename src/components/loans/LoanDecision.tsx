@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { database } from '../../services/database';
-import { SaccoFarmStore, SaccoLoan } from '../../services/saccoFarmStore';
+import { SaccoFarmStore, SaccoLoan, loanApr } from '../../services/saccoFarmStore';
 
 const ugx = (n: number) => `UGX ${Math.round(Number(n) || 0).toLocaleString()}`;
 const input = 'w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500';
@@ -25,7 +25,7 @@ export default function LoanDecision({ loan, onClose, onDone }: { loan: SaccoLoa
   };
 
   const rows: [string, string][] = [
-    ['Amount', ugx(loan.principal)], ['Months', String(loan.durationMonths)], ['Interest', `${loan.interestRate}% per year`], ['Total to pay', ugx(loan.totalPayable)],
+    ['Amount', ugx(loan.principal)], ['Months', String(loan.durationMonths)], ['Interest', `${loan.interestRate}% per year`], ['APR', `${loanApr(loan.interestRate, loan.durationMonths).toFixed(1)}%`], ['Total to pay', ugx(loan.totalPayable)],
     ['Each month', ugx(loan.monthlyRepayment)], ['For', loan.purpose || '—'], ['Security', loan.collateral || '—'], ['Guarantor', loan.guarantor || '—'],
     ['Savings now', ugx(member?.savings || 0)], ['Other loans left', ugx(owed)],
   ];

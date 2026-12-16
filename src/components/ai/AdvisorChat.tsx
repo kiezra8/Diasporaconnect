@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Mic, Send, Square, Volume2, VolumeX, X } from 'lucide-react';
+import { getSession } from '../../services/api';
 import { converse, Proposal, transcribe } from '../../services/adminAgent';
 import { listen, Listener } from '../../services/voice';
 import { answerLocally, buildSaccoSnapshot, generateLocalReport } from '../../services/saccoAdvisor';
@@ -9,6 +10,8 @@ const START = ['How is the SACCO doing today?', 'What needs my attention?', 'Who
 
 /** A real conversation with the advisor, typed or spoken. It can act; the Admin confirms each change. */
 export default function AdvisorChat() {
+  const okKey = `dc_ai_ok_${getSession()?.id || ''}`;
+  const [ok, setOk] = useState(() => localStorage.getItem(okKey) === '1');
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -102,6 +105,14 @@ export default function AdvisorChat() {
       setMsgs(m => [...m, { from: 'error', text: e?.message || 'The microphone did not work.' }]);
     }
   };
+
+  if (!ok) return (
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3 text-sm text-slate-700 dark:text-slate-200">
+      <h4 className="font-extrabold text-slate-900 dark:text-white">Advisor</h4>
+      <p>Your questions, your voice and the SACCO records needed to answer are sent to Google Gemini. Members who did not allow it are sent as a number, without name, phone or email. When you speak, say their member number, not their name.</p>
+      <button type="button" onClick={() => { localStorage.setItem(okKey, '1'); setOk(true); }} className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-bold text-xs">Allow</button>
+    </div>
+  );
 
   const icon = 'p-2.5 rounded-xl disabled:opacity-40';
   return (

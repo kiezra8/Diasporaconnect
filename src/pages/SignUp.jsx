@@ -29,7 +29,7 @@ export default function SignUp() {
 
   const [f, setF] = useState({
     firstName: '', lastName: '', email: complete?.email || '', phone: '', dob: '', gender: '', chapter: 'UK Diaspora Chapter', photoUrl: '',
-    password: '', confirm: '', kin: EMPTY_KIN,
+    password: '', confirm: '', kin: EMPTY_KIN, agree: false,
   });
   const set = (k) => (e) => setF(p => ({ ...p, [k]: e?.target ? (e.target.type === 'checkbox' ? e.target.checked : e.target.value) : e }));
   const [appId, setAppId] = useState('');
@@ -73,6 +73,7 @@ export default function SignUp() {
     const p = problem(step);
     if (p) return setError(p);
     const last = index === steps.length - 1;
+    if (last && !f.agree) return setError('Agree to the privacy policy first.');
     if (!last) return navigate(`/signup/${steps[index + 1].slug}`);
 
     for (const s of steps) { const q = problem(s.slug); if (q) { navigate(`/signup/${s.slug}`); return setError(q); } }
@@ -174,6 +175,12 @@ export default function SignUp() {
               )}
             </div>
 
+            {index === total - 1 && (
+              <label className="mt-5 flex items-start gap-3 text-sm text-slate-600 dark:text-slate-300">
+                <input type="checkbox" checked={f.agree} onChange={set('agree')} className="mt-1 w-4 h-4 accent-emerald-600" />
+                <span>I agree to the <a href="https://diasporaconnectt.com/privacy.html" target="_blank" rel="noopener noreferrer" className="font-bold text-emerald-600 dark:text-emerald-400">privacy policy</a>.</span>
+              </label>
+            )}
             {error && <p className="mt-5 text-sm font-semibold text-rose-600 dark:text-rose-400">{error}</p>}
             <div className="pt-6">
               <button type="submit" disabled={busy} className={btn}>

@@ -34,6 +34,7 @@ The website and the phone apps are the same app. The `android` and `ios` folders
 4. **Review account.** Sign in as Admin and use Register member to add a made-up member:
    - name **App Review**, email `review@diasporaconnectt.com`, a strong password
    - a few made-up savings
+   - the loan interest set in Admin → Loans, and one made-up loan, so that My Loans is not empty
 
    Put the email and password into `review-notes.md`. Never use a real member's account.
 

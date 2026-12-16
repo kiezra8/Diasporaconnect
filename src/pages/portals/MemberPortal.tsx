@@ -6,6 +6,7 @@ import ChatPanel, { useChatUnread } from '../../components/chat/ChatPanel';
 import ChatAlert from '../../components/chat/ChatAlert';
 import TwoStepCard from '../../components/settings/TwoStepCard';
 import ExchangeRates from '../../components/ExchangeRates';
+import AiChoice from '../../components/members/AiChoice';
 import DeleteAccount from '../../components/members/DeleteAccount';
 import NextOfKin, { PhotoPicker, profilePhoto } from '../../components/members/NextOfKin';
 import MemberHistory, { HistoryRow } from '../../components/members/MemberHistory';
@@ -836,6 +837,7 @@ export default function MemberPortal() {
           {/* market rates, refreshed every minute */}
           <ExchangeRates />
 
+          {activeTab === 'overview' && session?.role === 'MEMBER' && currentMember.memberId && currentMember.aiAllowed === undefined && <AiChoice member={currentMember} onNotify={m => { notify(m); reloadData(); }} />}
           {activeTab === 'chat' && currentMember.memberId && <ChatPanel memberId={currentMember.memberId} />}
 
           {/* VIEW: OVERVIEW */}
@@ -1728,6 +1730,7 @@ export default function MemberPortal() {
               </form>
             </div>
           )}
+          {activeTab === 'settings' && session?.role === 'MEMBER' && currentMember.memberId && <AiChoice member={currentMember} onNotify={m => { notify(m); reloadData(); }} />}
           {activeTab === 'settings' && session?.role === 'MEMBER' && <DeleteAccount />}
 
         </main>

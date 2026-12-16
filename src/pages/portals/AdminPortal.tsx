@@ -23,6 +23,9 @@ import PortalBottomNav from '../../components/PortalBottomNav';
 import { applyTheme, getTheme } from '../../services/theme';
 import {
   loanTerms,
+  loanApr,
+  loanLimitProblem,
+  maxLoanRate,
   SaccoFarmStore, MEMBER_TYPES, requireReason, holdReason,
   SaccoMember,
   SaccoLoan,
@@ -1396,6 +1399,7 @@ export default function AdminPortal() {
   const handleUpdateLoanRate = () => {
     const val = Number(loanRateInput);
     if (loanRateInput.trim() === '' || !(val >= 0 && val <= 100)) { alert('Enter the interest per year, from 0 to 100.'); return; }
+    if (val > maxLoanRate()) { alert(`The highest interest is ${maxLoanRate()}% per year. Above that the APR is more than 36%, which the app stores do not allow.`); return; }
     SaccoFarmStore.setLoanRate(val);
     setLoanRate(val); setLoanRateInput(''); setLoanRateOwn(null);
     notify(`Loan interest set to ${val}% per year for new loans.`);
@@ -1405,6 +1409,8 @@ export default function AdminPortal() {
     e.preventDefault();
     const target = members.find(m => m.memberId === loanApplicantId);
     if (!target || !loanPreview) return;
+    const limit = loanLimitProblem(Number(loanInterestRate), Number(loanDurationMonths));
+    if (limit) { alert(limit); return; }
     const principal = Number(loanPrincipalInput);
     const today = new Date().toISOString().split('T')[0];
     const loan = SaccoFarmStore.addLoan({
@@ -2215,7 +2221,8 @@ export default function AdminPortal() {
               {/* Interest for new loans: set by the Admin */}
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
                 <h4 className="text-sm font-extrabold text-slate-900 dark:text-white mb-1">Loan Interest</h4>
-                <p className="text-xs text-slate-400 mb-4">Used for new loans. Loans already issued keep their interest; change one with EDIT.</p>
+                <p className="text-xs text-slate-400 mb-4">Used for new loans. Loans already issued keep their interest; change one with EDIT. The highest is {maxLoanRate()}%.</p>
+                {loanRate !== null && loanRate > maxLoanRate() && <p className="text-xs font-bold text-rose-600 mb-4">The interest now is too high for the app stores. Members cannot apply until you lower it to {maxLoanRate()}% or less.</p>}
                 <div className="flex flex-wrap items-end gap-3">
                   <div>
                     <label htmlFor="loan-rate" className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Interest (% per year)</label>
@@ -2261,7 +2268,7 @@ export default function AdminPortal() {
                     <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Duration (Months) *</label>
                     <input
                       type="number"
-                      min="1"
+                      min="3"
                       max="60"
                       required
                       value={loanDurationMonths}
@@ -2311,7 +2318,7 @@ export default function AdminPortal() {
                   </div>
                   {loanPreview && (
                     <p className="sm:col-span-2 text-xs font-mono text-slate-600 dark:text-slate-300 self-center">
-                      Interest UGX {loanPreview.interest.toLocaleString()} · Total to pay UGX {loanPreview.total.toLocaleString()} · Each month UGX {loanPreview.monthly.toLocaleString()}
+                      Interest UGX {loanPreview.interest.toLocaleString()} · Total to pay UGX {loanPreview.total.toLocaleString()} · Each month UGX {loanPreview.monthly.toLocaleString()} · APR {loanApr(Number(loanInterestRate), Number(loanDurationMonths)).toFixed(1)}%
                     </p>
                   )}
                   <div className="flex items-end">

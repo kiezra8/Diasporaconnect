@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Image as ImageIcon, Mic, Send, Square, Trash2 } from 'lucide-react';
-import { SaccoFarmStore, ChatMessage, MemberPaymentRequest, SaccoLoan, holdReason, requireReason } from '../../services/saccoFarmStore';
+import { ArrowLeft, Flag, Image as ImageIcon, Mic, Send, Square, Trash2 } from 'lucide-react';
+import { SaccoFarmStore, ChatMessage, MemberPaymentRequest, SaccoLoan, loanApr, holdReason, requireReason } from '../../services/saccoFarmStore';
+import { MessageReport, ReportedMessages, useChatBlocks } from './ChatSafety';
 import LoanDecision from '../loans/LoanDecision';
 import { getSession } from '../../services/api';
 import { database } from '../../services/database';
@@ -105,6 +106,9 @@ function Thread({ memberId, side, access, messages, onBack, title }: ThreadProps
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [decideLoan, setDecideLoan] = useState<SaccoLoan | null>(null); // Admin: application being decided
+  const [report, setReport] = useState<ChatMessage | null>(null);
+  const [note, setNote] = useState('');
+  const [blocks, reloadBlocks] = useChatBlocks(memberId);
   const [recording, setRecording] = useState(0); // seconds, 0 = not recording
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const recorder = useRef<{ rec: MediaRecorder; stream: MediaStream; timer: ReturnType<typeof setInterval>; keep: boolean; secs: number } | null>(null);
@@ -112,8 +116,17 @@ function Thread({ memberId, side, access, messages, onBack, title }: ThreadProps
   const requests = SaccoFarmStore.getPaymentRequests().filter(r => r.memberId === memberId);
   const byId = new Map<string, MemberPaymentRequest>(requests.map(r => [r.id, r] as [string, MemberPaymentRequest]));
   const wa = side === 'MEMBER' ? whatsAppLink(SACCO_WHATSAPP) : whatsAppLink(SaccoFarmStore.getMembers().find(m => m.memberId === memberId)?.phone || '');
+  const blocked = blocks.some(b => b.who === 'MEMBER'); // the office blocked this member
+  const hidden = side === 'MEMBER' ? blocks.filter(b => b.who !== 'MEMBER') : []; // staff this member blocked
+  const unblock = async (who?: string) => {
+    const why = who ? '' : requireReason(`Unblock ${title} in the chat`);
+    const res = await (who ? database.chatSafety('unblock_sender', { p_who: who }) : database.chatSafety('block_member_chat', { p_member_id: memberId, p_block: false, p_reason: why }));
+    if (res.success) setNote(res.msg); else setError(res.msg);
+    reloadBlocks();
+  };
   const canPay = side === 'STAFF' && SaccoFarmStore.canPerform('payment_instructions');
-  const list = useMemo(() => messages.filter(m => m.memberId === memberId).sort((a, b) => a.at.localeCompare(b.at)), [messages, memberId]);
+  const hiddenNames = hidden.map(b => b.who_name || '').join('\n');
+  const list = useMemo(() => messages.filter(m => m.memberId === memberId && !(m.from === 'STAFF' && ['text', 'image', 'voice'].includes(m.kind) && hiddenNames.split('\n').includes(m.senderName))).sort((a, b) => a.at.localeCompare(b.at)), [messages, memberId, hiddenNames]);
 
   // The open order, so that a person who only handles orders sees the replies about it
   const open = requests.find(r => r.viaChat && list.some(m => m.requestId === r.id) && r.status !== 'REJECTED' && !(r.kind === 'DEPOSIT' ? r.status === 'APPROVED' : r.receivedAt));
@@ -313,7 +326,7 @@ function Thread({ memberId, side, access, messages, onBack, title }: ThreadProps
             <p className="text-[10px] font-bold uppercase tracking-wider opacity-70">Loan application {m.loanId}</p>
             {l ? <>
               <p className="text-lg font-black font-mono">{ugx(l.principal)}</p>
-              <p className="text-xs">{l.durationMonths} months · {l.interestRate}% per year · {ugx(l.totalPayable)} to pay</p>
+              <p className="text-xs">{l.durationMonths} months · {l.interestRate}% per year (APR {loanApr(l.interestRate, l.durationMonths).toFixed(1)}%) · {ugx(l.totalPayable)} to pay</p>
               {l.purpose && <p className="text-xs opacity-80">{l.purpose}</p>}
             </> : <p className="text-xs">{m.text}</p>}
             <p className="text-[11px] font-bold pt-1">{waiting ? 'Waiting for the Admin' : l ? 'Approved' : 'Closed'}</p>
@@ -357,6 +370,9 @@ function Thread({ memberId, side, access, messages, onBack, title }: ThreadProps
                 {!mine && <p className="text-[10px] font-bold opacity-70 mb-0.5">{m.senderName}{m.from === 'STAFF' && m.senderRole ? ` · ${m.senderRole.charAt(0) + m.senderRole.slice(1).toLowerCase().split('_').join(' ')}` : ''}</p>}
                 {body(m)}
                 <p className="text-[10px] opacity-60 text-right mt-0.5">{time(m.at)}</p>
+                {!mine && ['text', 'image', 'voice'].includes(m.kind) && access !== 'orders' && (
+                  <button type="button" onClick={() => { setNote(''); setReport(m); }} className="mt-1 flex items-center gap-1 text-[10px] font-bold text-slate-500 dark:text-slate-400"><Flag className="w-3 h-3" /> Report</button>
+                )}
               </div>
             </div>
           );
@@ -364,6 +380,12 @@ function Thread({ memberId, side, access, messages, onBack, title }: ThreadProps
         <div ref={endRef} />
       </div>
 
+      {report && <MessageReport message={report} side={side} canBlock={report.from === 'STAFF' || (report.from === 'MEMBER' && !blocked)} onClose={() => setReport(null)} onDone={m => { setReport(null); setNote(m); reloadBlocks(); }} />}
+      {note && <p role="status" className="px-4 pt-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">{note}</p>}
+      {hidden.map(b => <p key={b.who} className="px-4 pt-2 text-xs text-slate-500">You blocked {b.who_name}. <button type="button" onClick={() => unblock(b.who)} className="font-bold text-emerald-700 dark:text-emerald-400">Unblock</button></p>)}
+      {blocked && (side === 'MEMBER'
+        ? <p className="px-4 pt-2 text-xs font-semibold text-rose-600">You cannot write in the chat now. Call or email the office.</p>
+        : <p className="px-4 pt-2 text-xs text-slate-500">This member is blocked in the chat. <button type="button" onClick={() => unblock()} className="font-bold text-emerald-700 dark:text-emerald-400">Unblock</button></p>)}
       {decideLoan && <LoanDecision loan={decideLoan} onClose={() => setDecideLoan(null)} onDone={() => setDecideLoan(null)} />}
       {side === 'MEMBER' && <p className="px-4 pt-2 text-[11px] text-slate-500">Pay only to details shown in a green “Pay to” box.</p>}
       {error && <p className="px-4 pt-2 text-xs font-semibold text-rose-600">{error}</p>}
@@ -419,6 +441,8 @@ export default function ChatPanel({ memberId, open }: { memberId?: string; open?
   const preview = chatPreview;
 
   return (
+    <>
+    {getSession()?.role === 'ADMIN' && <ReportedMessages onOpen={setSelected} />}
     <div className={`${card} grid md:grid-cols-[18rem_1fr]`}>
       <div className={`border-r border-slate-200 dark:border-slate-800 ${selected ? 'hidden md:block' : ''}`}>
         <div className="p-3"><input value={q} onChange={e => setQ(e.target.value)} placeholder="Search member" className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500" /></div>
@@ -445,5 +469,6 @@ export default function ChatPanel({ memberId, open }: { memberId?: string; open?
           : <p className="p-10 text-center text-xs text-slate-500">Choose a conversation.</p>}
       </div>
     </div>
+    </>
   );
 }

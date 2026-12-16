@@ -13,6 +13,7 @@ export interface SaccoMember {
   joinDate: string;
   status: 'ACTIVE' | 'PENDING' | 'SUSPENDED';
   avatar?: string;
+  aiAllowed?: boolean; // the member's own answer: may their name, phone and email go to the AI advisor?
   jan: number;
   feb: number;
   mar: number;
@@ -591,8 +592,33 @@ export const loanTerms = (principal: number, ratePerYear: number, months: number
   const total = principal + interest;
   return { interest, total, monthly: Math.round(total / months) };
 };
+/** What the app stores allow for loans in an app: at least 3 months to pay, and an APR of at most 36%. The database checks the same. */
+export const LOAN_MIN_MONTHS = 3;
+export const LOAN_MAX_MONTHS = 60;
+export const LOAN_MAX_APR = 36;
+/** The true yearly cost of a flat-interest loan paid back in equal months, in %. */
+export const loanApr = (ratePerYear: number, months: number): number => {
+  if (!(ratePerYear > 0) || !(months >= 1)) return 0;
+  const pay = (1 + (ratePerYear * months) / 1200) / months;
+  let lo = 0, hi = 2;
+  for (let i = 0; i < 60; i++) {
+    const mid = (lo + hi) / 2;
+    if ((pay * (1 - Math.pow(1 + mid, -months))) / mid > 1) lo = mid; else hi = mid;
+  }
+  return Math.round(lo * 12000000) / 10000;
+};
+/** '' = allowed, otherwise what is wrong. */
+export const loanLimitProblem = (ratePerYear: number, months: number): string =>
+  !Number.isInteger(months) || months < LOAN_MIN_MONTHS || months > LOAN_MAX_MONTHS ? `The months must be from ${LOAN_MIN_MONTHS} to ${LOAN_MAX_MONTHS}.`
+  : loanApr(ratePerYear, months) > LOAN_MAX_APR ? `The APR is ${loanApr(ratePerYear, months).toFixed(1)}%, above the limit of ${LOAN_MAX_APR}%. Use a lower interest.` : '';
+/** The highest interest (one decimal) that stays within the limit for every number of months. */
+export const maxLoanRate = (): number => {
+  let r = LOAN_MAX_APR;
+  for (let m = LOAN_MIN_MONTHS; m <= LOAN_MAX_MONTHS; m++) while (loanApr(r, m) > LOAN_MAX_APR) r = Math.round(r * 10 - 1) / 10;
+  return r;
+};
 /** Same day, some months later (31 Jan + 1 month = end of February). */
-const addMonths = (iso: string, n: number) => {
+export const addMonths = (iso: string, n: number) => {
   const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
   const last = new Date(Date.UTC(y, m - 1 + n + 1, 0)).getUTCDate();
   return new Date(Date.UTC(y, m - 1 + n, Math.min(d, last))).toISOString().slice(0, 10);

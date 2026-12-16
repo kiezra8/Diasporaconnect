@@ -724,6 +724,27 @@ export const database = {
   decideLoan: (id: string, approve: boolean, paidFrom: string, reason: string) =>
     approveRpc('decide_loan', id, [STORAGE_KEYS.LOANS, STORAGE_KEYS.TRANSACTIONS, STORAGE_KEYS.CHAT],
       { p_id: id, p_approve: approve, p_paid_from: paidFrom, p_reason: reason }),
+  /** Report a message, block or unblock someone in the chat, close a report. */
+  async chatSafety(fn: 'report_message' | 'close_report' | 'block_sender' | 'unblock_sender' | 'block_member_chat', args: Record<string, unknown>): Promise<{ success: boolean; msg: string }> {
+    if (!active) return { success: false, msg: 'This needs an internet connection.' };
+    try {
+      await flushAll();
+      const { data, error } = await supabase.rpc(fn, args);
+      return error ? { success: false, msg: error.code === 'PGRST202' ? 'This is not available yet. Call the office.' : error.message } : { success: true, msg: String(data) };
+    } catch { return { success: false, msg: 'No internet. Try again.' }; }
+  },
+  /** Member: may their name, phone and email be sent to the AI advisor? */
+  async setAiChoice(allow: boolean): Promise<{ success: boolean; msg: string }> {
+    if (!active) return { success: false, msg: 'This needs an internet connection.' };
+    try {
+      await flushAll();
+      const { error } = await supabase.rpc('set_ai_choice', { p_allow: allow });
+      if (error) return { success: false, msg: error.code === 'PGRST202' ? 'This is not available yet. Try again later.' : error.message };
+      await pullTable(BY_KEY.get(STORAGE_KEYS.MEMBERS)!, true).catch(() => {});
+      announce();
+      return { success: true, msg: 'Saved.' };
+    } catch { return { success: false, msg: 'No internet. Nothing was changed.' }; }
+  },
   approveShareConversion: (id: string) => approveRpc('approve_share_conversion', id, [STORAGE_KEYS.SHARE_CONVERSIONS, STORAGE_KEYS.MEMBERS, STORAGE_KEYS.TRANSACTIONS]),
 
   async flushSms(): Promise<number> {

@@ -31,7 +31,7 @@ Do **not** tick: location, contacts, calendar, web browsing, health, device IDs,
 - App access: **All or some functionality is restricted** → add the review account from `review-notes.md`
 - Target audience: **18 and over** only
 - Content rating questionnaire: category **Utility, productivity, communication or other**. Answer **No** to violence, sexuality, gambling and the other content questions. "Users can interact": **Yes** (members chat with the SACCO office only). "Shares location": **No**. "Digital purchases": **No**.
-- Financial features: tick **Savings / investment accounts** or the closest item about member savings in a co-operative, and say that members do **not** apply for or receive loans in the app (loans are handled by the SACCO office). Google may ask for proof that the SACCO is registered: have the registration certificate and the UMRA licence (Tier 4) ready.
+- Financial features: tick the closest item about member savings in a co-operative, **and the personal loans item**, because members can now apply for a SACCO loan in the app. Loans run 3 to 60 months with an APR of at most 36%. Google may ask for proof that the SACCO is registered: have the registration certificate and the UMRA licence (Tier 4) ready.
 - Government app: **No**. News app: **No**. Health app: **No**.
 
 ## Apple: App Store Connect → App Privacy
@@ -54,6 +54,6 @@ For every type below: **Linked to the user's identity: Yes**, **Used for trackin
 
 Do **not** tick: Location, Contacts, Browsing History, Search History, Usage Data, Diagnostics, Purchases, Health.
 
-**Age rating** (App Information → Age Rating): answer **None** or **No** for everything. Then set the age so only adults can download: choose **18+** if offered, or turn on **Restrict to 18+** under the age options.
+**Age rating** (App Information → Age Rating): answer **None** or **No** for violence, sexual content, gambling and similar. Answer **Yes** if it asks about messaging or chat (members write to the SACCO office). Then set the age so only adults can download: choose **18+** if offered, or turn on **Restrict to 18+** under the age options.
 
 **Encryption** (asked when a build is uploaded): already answered in the app (`ITSAppUsesNonExemptEncryption = NO`). The app only uses standard HTTPS.

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { database } from '../../services/database';
-import { SaccoFarmStore, SaccoLoan, loanTerms } from '../../services/saccoFarmStore';
+import { SaccoFarmStore, SaccoLoan, loanApr, loanLimitProblem, loanTerms } from '../../services/saccoFarmStore';
 
 const ugx = (n: number) => `UGX ${Number(n || 0).toLocaleString()}`;
 const input = 'w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500';
@@ -20,6 +20,9 @@ export default function LoanEdit({ loan, onClose, onDone }: { loan: SaccoLoan; o
     e.preventDefault();
     if (busy) return;
     if (!valid) return setError('Check the amount, interest and months.');
+    // loans issued before the limits keep their terms; only new terms are checked
+    const limit = rate !== loan.interestRate || months !== loan.durationMonths ? loanLimitProblem(rate, months) : '';
+    if (limit) return setError(limit);
     if (reason.trim().length < 3) return setError('Give a reason.');
     const plan = SaccoFarmStore.planLoanChange(loan.id, { principal, interestRate: rate, durationMonths: months, purpose: f.purpose.trim(), collateral: f.collateral.trim(), guarantor: f.guarantor.trim() });
     if (plan.error !== undefined) return setError(plan.error);
@@ -61,6 +64,7 @@ export default function LoanEdit({ loan, onClose, onDone }: { loan: SaccoLoan; o
             {([['Interest', t.interest], ['Total to pay', t.total], ['Each month', t.monthly], ['Paid so far', loan.amountPaid || 0], ['Left to pay', Math.max(0, t.total - (loan.amountPaid || 0))]] as [string, number][]).map(([l, v], i) => (
               <p key={l} className={`flex justify-between gap-4 ${i === 4 ? 'font-black' : ''}`}><span>{l}</span><span className="font-mono">{ugx(v)}</span></p>
             ))}
+            <p className="flex justify-between gap-4"><span>APR</span><span className="font-mono">{loanApr(rate, months).toFixed(1)}%</span></p>
           </div>
         )}
         <input value={reason} onChange={e => setReason(e.target.value)} maxLength={300} placeholder="Reason *" aria-label="Reason" className={input} />

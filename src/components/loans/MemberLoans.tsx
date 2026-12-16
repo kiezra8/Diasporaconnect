@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Printer } from 'lucide-react';
 import LoanApply from './LoanApply';
-import { SaccoFarmStore, SaccoLoan } from '../../services/saccoFarmStore';
+import { SaccoFarmStore, SaccoLoan, addMonths, loanApr } from '../../services/saccoFarmStore';
 
 const ugx = (n: number) => `UGX ${Math.round(Number(n) || 0).toLocaleString()}`;
 const day = (iso?: string) => {
@@ -92,6 +92,7 @@ function LoanCard({ l, onPaid, onNotify }: CardProps) {
   const figures: [string, string][] = [
     ['Left to pay', ugx(l.outstandingBalance)], ['Paid', ugx(l.amountPaid)], ['Each month', ugx(l.monthlyRepayment)], ['Next payment', running ? day(l.nextDueDate) : '—'],
     ['Loan given', ugx(l.principal)], ['Interest', `${ugx(b.totalInterest)} (${l.interestRate}% per year)`], ['Total to pay', ugx(l.totalPayable)], ['Months', String(l.durationMonths)],
+    ['APR', `${loanApr(l.interestRate, l.durationMonths).toFixed(1)}%`], ['Last payment', l.disbursementDate ? day(addMonths(l.disbursementDate, l.durationMonths)) : '—'],
   ];
 
   return (
